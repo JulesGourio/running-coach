@@ -2,27 +2,20 @@ package fr.julesgourio.coach.ui
 
 import android.net.Uri
 
-/** Every destination of the app. Tabs first, then the screens opened from them. */
+/** Every destination of the app: the five tabs of the web app, then the screens opened from them. */
 object Routes {
-    const val ACCUEIL = "accueil"
-    const val BOURSE = "bourse"
-    const val DEPENSES = "depenses"
-    const val ANALYSES = "analyses"
-    const val PLUS = "plus"
+    const val TODAY = "aujourdhui"
+    const val PLAN = "plan"
+    const val GOAL = "objectif"
+    const val SESSIONS = "seances"
+    const val PROGRESS = "progres"
 
-    const val TITRE = "titre/{symbole}"
-    const val ANALYSE = "analyse/{id}"
-    const val ORDRES = "ordres"
-    const val ALERTES = "alertes"
-    const val REGLAGES = "reglages"
-    const val CMB = "cmb"
-    const val OPERATIONS = "operations"
-    const val PROJECTION = "projection"
-    const val VENDEURS = "vendeurs"
-    const val CARTES = "cartes"
-    const val AJOUTER = "ajouter"
+    const val LIBRARY = "seances-types"
+    const val NEW_PLAN = "nouveau-plan"
+    const val ACTIVITY = "seance/{id}"
+    const val SETTINGS = "reglages"
+    const val LOGIN = "connexion?url={url}&back={back}"
 
-    /** Market detail of a line or idea: a Yahoo ticker (AIR.PA, NVDA) or an ISIN. */
-    fun titre(symbole: String) = "titre/" + Uri.encode(symbole)
-    fun analyse(id: Int) = "analyse/$id"
+    fun activity(id: String) = "seance/" + Uri.encode(id)
+    fun login(url: String, back: String) = "connexion?url=" + Uri.encode(url) + "&back=" + Uri.encode(back)
 }

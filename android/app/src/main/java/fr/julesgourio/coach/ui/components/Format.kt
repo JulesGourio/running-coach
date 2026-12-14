@@ -71,7 +71,11 @@ fun today(): String = LocalDate.now().toString()
 fun wday(iso: String): Int = (date(iso)?.dayOfWeek?.value ?: 1) - 1
 fun monday(iso: String): String = date(iso)?.let { it.minusDays(wday(iso).toLong()).toString() } ?: iso
 fun addDays(iso: String, n: Int): String = date(iso)?.plusDays(n.toLong())?.toString() ?: iso
-fun weeksBetween(a: String, b: String): Int = ((ChronoUnit.DAYS.between(date(a) ?: return 0, date(b) ?: return 0)) / 7.0).roundToInt()
+fun weeksBetween(a: String, b: String): Int {
+    val x = date(a) ?: return 0
+    val y = date(b) ?: return 0
+    return (ChronoUnit.DAYS.between(x, y) / 7.0).roundToInt()
+}
 
 /** « 12 nov. », with the year when it is not this one. */
 fun day(iso: String?): String {

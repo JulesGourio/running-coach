@@ -381,10 +381,10 @@ fun family(kind: String?): String {
 fun Palette.family(kind: String?): Color = c[FAMILIES.first { it.first == fr.julesgourio.coach.ui.components.family(kind) }.third]
 
 @Composable
-fun Tag(kind: String?) {
+fun Tag(kind: String?, label: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Dot(Pt.family(kind))
-        Text(kind ?: "Séance", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Pt.sub, maxLines = 1)
+        Text(label ?: kind ?: "Séance", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Pt.sub, maxLines = 1)
     }
 }
 

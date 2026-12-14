@@ -138,6 +138,32 @@ for _name, _fn in {"today": screens.today, "report": actions.week_report, "plan_
     op(_name)(_fn)
 
 
+for _name, _fn in {"free": actions.free_list, "free_preview": actions.free_preview, "free_add": actions.free_add,
+                   "free_update": actions.free_update, "free_coros": actions.free_coros}.items():
+    op(_name)(_fn)
+
+
+@op("free_delete")
+def _free_delete(db: DB, s: Settings, sid: str) -> None:
+    from coach import free
+    free.delete(db, sid)
+
+
+@op("plans", cached=True)
+def _plans(db: DB, s: Settings) -> dict:
+    from coach import plans
+    return {"plans": plans.view(db)}
+
+
+@op("plan_count")
+def _plan_count(db: DB, s: Settings, ref: str, what: str, value: Any = None) -> dict:
+    """Whether runs are compared to a plan; its runs are then judged again."""
+    from coach.sync import analyze
+    plan, span = actions.plan_count(db, s, ref, what, value)
+    _exclusive(lambda: analyze(s, db, log=_say, only=span))
+    return {"plan": plan}
+
+
 @op("activity", cached=True)
 def _activity(db: DB, s: Settings, label_id: str) -> dict:
     d = screens.activity(db, s, label_id)

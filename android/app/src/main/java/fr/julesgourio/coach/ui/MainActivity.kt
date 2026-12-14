@@ -1,41 +1,33 @@
 package fr.julesgourio.coach.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
-import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
-import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
-import androidx.compose.material.icons.outlined.PieChart
-import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
-import fr.julesgourio.coach.ui.theme.Pt
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,12 +37,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,140 +60,94 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import fr.julesgourio.coach.engine.Engine
+import fr.julesgourio.coach.engine.Files
+import fr.julesgourio.coach.engine.Reply
+import fr.julesgourio.coach.ui.components.Actor
+import fr.julesgourio.coach.ui.components.LocalActor
+import fr.julesgourio.coach.ui.components.LocalNav
 import fr.julesgourio.coach.ui.components.LocalRefresh
 import fr.julesgourio.coach.ui.components.LocalSync
 import fr.julesgourio.coach.ui.components.SyncControl
-import fr.julesgourio.coach.ui.screens.AccueilScreen
-import fr.julesgourio.coach.ui.screens.AjouterScreen
-import fr.julesgourio.coach.ui.screens.AlertesScreen
-import fr.julesgourio.coach.ui.screens.AnalyseScreen
-import fr.julesgourio.coach.ui.screens.AnalysesScreen
-import fr.julesgourio.coach.ui.screens.CartesScreen
-import fr.julesgourio.coach.ui.screens.CmbConsentScreen
-import fr.julesgourio.coach.ui.screens.DepensesScreen
-import fr.julesgourio.coach.ui.screens.OperationsScreen
-import fr.julesgourio.coach.ui.screens.OrdresScreen
-import fr.julesgourio.coach.ui.screens.ProjectionScreen
-import fr.julesgourio.coach.ui.screens.PlusScreen
-import fr.julesgourio.coach.ui.screens.PortefeuilleScreen
-import fr.julesgourio.coach.ui.screens.ReglagesScreen
-import fr.julesgourio.coach.ui.screens.TitreScreen
-import fr.julesgourio.coach.ui.screens.VendeursScreen
-import fr.julesgourio.coach.ui.theme.PatrimoineTheme
+import fr.julesgourio.coach.ui.screens.ActivityScreen
+import fr.julesgourio.coach.ui.screens.GeneratorScreen
+import fr.julesgourio.coach.ui.screens.GoalScreen
+import fr.julesgourio.coach.ui.screens.LibraryScreen
+import fr.julesgourio.coach.ui.screens.LoginScreen
+import fr.julesgourio.coach.ui.screens.PlanScreen
+import fr.julesgourio.coach.ui.screens.ProgressScreen
+import fr.julesgourio.coach.ui.screens.SessionsScreen
+import fr.julesgourio.coach.ui.screens.SettingsScreen
+import fr.julesgourio.coach.ui.screens.TodayScreen
+import fr.julesgourio.coach.ui.screens.startLogin
+import fr.julesgourio.coach.ui.theme.CoachTheme
+import fr.julesgourio.coach.ui.theme.Look
+import fr.julesgourio.coach.ui.theme.Pt
 import fr.julesgourio.coach.work.Scheduler
 import fr.julesgourio.coach.work.SyncWorker
+import kotlinx.coroutines.launch
 
-/** FragmentActivity because the fingerprint prompt needs one. */
+/** FragmentActivity: the file pickers of Settings need one. Health data has no lock of its own: the phone's is enough. */
 class MainActivity : FragmentActivity() {
-    private var unlocked by mutableStateOf(false)
-    private var leftAt = 0L
-    private var prompting = false
-    private var cancelled = false
+    /** A file shared to the app (« Partager » from the watch's app, or opened from Files): imported once shown. */
+    private var shared by mutableStateOf<List<Uri>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Look.load(this)
+        shared = uris(intent)
         setContent {
-            PatrimoineTheme {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    if (unlocked) App() else Locked(onUnlock = { cancelled = false; unlock() })
+            CoachTheme {
+                Surface(Modifier.fillMaxSize(), color = Pt.bg) {
+                    App(shared) { shared = emptyList() }
                 }
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        // Locked again after five minutes away.
-        if (unlocked && leftAt > 0 && SystemClock.elapsedRealtime() - leftAt > LOCK_AFTER_MS) unlocked = false
-        if (!unlocked && !prompting && !cancelled) unlock()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shared = uris(intent)
     }
 
-    override fun onStop() {
-        super.onStop()
-        cancelled = false // back from another app: ask again
-    }
-
-    override fun onPause() {
-        super.onPause()
-        leftAt = SystemClock.elapsedRealtime()
-    }
-
-    private fun unlock() {
-        if (prompting) return
-        val allowed = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
-        if (BiometricManager.from(this).canAuthenticate(allowed) != BiometricManager.BIOMETRIC_SUCCESS) {
-            unlocked = true // no screen lock on the phone: nothing to check against
-            return
-        }
-        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    prompting = false
-                    unlocked = true
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    prompting = false // cancelled: the lock screen stays, with its button
-                    cancelled = true
-                }
-            })
-        prompting = true
-        prompt.authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Patrimoine")
-                .setSubtitle("Déverrouille pour voir tes comptes")
-                .setAllowedAuthenticators(allowed)
-                .build(),
-        )
-    }
-
-    private companion object {
-        const val LOCK_AFTER_MS = 5 * 60 * 1000L
-    }
-}
-
-@Composable
-private fun Locked(onUnlock: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.Filled.Lock, contentDescription = null)
-        Text("Patrimoine est verrouillé", style = MaterialTheme.typography.titleMedium)
-        Button(onClick = onUnlock) { Text("Déverrouiller") }
+    @Suppress("DEPRECATION")
+    private fun uris(i: Intent?): List<Uri> = when (i?.action) {
+        Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra(Intent.EXTRA_STREAM))
+        Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        Intent.ACTION_VIEW -> listOfNotNull(i.data)
+        else -> emptyList()
     }
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
 private val TABS = listOf(
-    Tab(Routes.ACCUEIL, "Patrimoine", Icons.Outlined.PieChart),
-    Tab(Routes.BOURSE, "Bourse", Icons.AutoMirrored.Outlined.TrendingUp),
-    Tab(Routes.DEPENSES, "Flux", Icons.Outlined.SwapVert),
-    Tab(Routes.PROJECTION, "Projection", Icons.AutoMirrored.Outlined.ShowChart),
+    Tab(Routes.TODAY, "Aujourd'hui", Icons.Outlined.Home),
+    Tab(Routes.PLAN, "Plan", Icons.Outlined.CalendarMonth),
+    Tab(Routes.GOAL, "Objectif", Icons.Outlined.Flag),
+    Tab(Routes.SESSIONS, "Séances", Icons.AutoMirrored.Outlined.List),
+    Tab(Routes.PROGRESS, "Progrès", Icons.AutoMirrored.Outlined.TrendingUp),
 )
 
 @Composable
-private fun App() {
+private fun App(shared: List<Uri>, onShared: () -> Unit) {
     val context = LocalContext.current
     val nav = rememberNavController()
 
-    // Ask once for the notification permission (Android 13+): alerts and the Trade Republic confirmation use it.
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    // Sync: the button's one-off job and the daily one; every screen reloads when either finishes.
+    // Sync: the button's one-off job and the background ones; every screen reads its data again when one finishes.
     val wm = remember { WorkManager.getInstance(context) }
     val now by wm.getWorkInfosForUniqueWorkFlow(Scheduler.NOW).collectAsStateWithLifecycle(emptyList())
     val daily by wm.getWorkInfosForUniqueWorkFlow(Scheduler.DAILY).collectAsStateWithLifecycle(emptyList())
-    val running = (now + daily).any { it.state == WorkInfo.State.RUNNING }
+    val day by wm.getWorkInfosForUniqueWorkFlow(Scheduler.DAY).collectAsStateWithLifecycle(emptyList())
+    val running = (now + daily + day).any { it.state == WorkInfo.State.RUNNING }
     val last = now.firstOrNull { it.state.isFinished }
     var refresh by remember { mutableIntStateOf(0) }
     var wasRunning by remember { mutableStateOf(false) }
@@ -206,25 +155,41 @@ private fun App() {
         if (wasRunning && !running) refresh++
         wasRunning = running
     }
-    val sync = SyncControl(
-        running = running,
-        lastLines = last?.outputData?.getString(SyncWorker.KEY_LINES),
-        lastError = last?.outputData?.getString(SyncWorker.KEY_ERROR),
-        start = { Scheduler.syncNow(context) },
-    )
-
-    AppContent(nav, refresh, sync)
+    val sync = SyncControl(running, last?.outputData?.getString(SyncWorker.KEY_LINES), last?.outputData?.getString(SyncWorker.KEY_ERROR)) {
+        Scheduler.syncNow(context)
+    }
+    AppContent(nav, refresh, sync, { refresh++ }, shared, onShared)
 }
 
 /** Tabs and screens, without WorkManager or permissions: what the screen captures render (`app/src/test`). */
 @Composable
-internal fun AppContent(nav: NavHostController, refresh: Int, sync: SyncControl) {
-    CompositionLocalProvider(LocalRefresh provides refresh, LocalSync provides sync) {
-        Scaffold(
-            bottomBar = { BottomBar(nav) },
-        ) { padding ->
+internal fun AppContent(
+    nav: NavHostController, refresh: Int, sync: SyncControl, changed: () -> Unit = {}, shared: List<Uri> = emptyList(), onShared: () -> Unit = {},
+) {
+    val snack = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val actor = remember(snack) { Actor(scope, snack, changed) { startLogin(scope, nav, snack) } }
+    LaunchedEffect(shared) {
+        if (shared.isEmpty()) return@LaunchedEffect
+        val files = shared.mapNotNull { runCatching { Files.toCache(context, it, "seance.fit") }.getOrNull() }
+        onShared()
+        scope.launch {
+            snack.showSnackbar("Import de ${files.size} fichier${if (files.size > 1) "s" else ""}…")
+        }
+        var n = 0
+        for (f in files) {
+            val r = Engine.call("import_fit", "path" to f.absolutePath)
+            if (r is Reply.Ok) n += r.json.optInt("imported") else if (r is Reply.Err) snack.showSnackbar(r.message, withDismissAction = true)
+            f.delete()
+        }
+        changed()
+        snack.showSnackbar(if (n > 0) "$n séance${if (n > 1) "s" else ""} importée${if (n > 1) "s" else ""} et analysée${if (n > 1) "s" else ""}." else "Aucune nouvelle séance dans ce fichier.")
+    }
+    CompositionLocalProvider(LocalRefresh provides refresh, LocalSync provides sync, LocalNav provides nav, LocalActor provides actor) {
+        Scaffold(bottomBar = { BottomBar(nav) }, snackbarHost = { SnackbarHost(snack) }, containerColor = Pt.bg) { padding ->
             Column(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
-                if (sync.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (sync.running) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pt.accent, trackColor = Pt.chip)
                 Graph(nav, Modifier.weight(1f))
             }
         }
@@ -235,14 +200,13 @@ internal fun AppContent(nav: NavHostController, refresh: Int, sync: SyncControl)
 private fun BottomBar(nav: NavHostController) {
     val entry by nav.currentBackStackEntryAsState()
     Column {
-        HorizontalDivider(color = Pt.Ligne)
-        NavigationBar(containerColor = Pt.Carte, tonalElevation = 0.dp) {
+        HorizontalDivider(color = Pt.line)
+        NavigationBar(containerColor = Pt.card, tonalElevation = 0.dp) {
             TABS.forEach { tab ->
                 val selected = entry?.destination?.hierarchy?.any { it.route == tab.route } == true
                 NavigationBarItem(
                     selected = selected,
                     onClick = {
-                        // Tapping the tab you are on closes the detail screens above it (restoreState would bring them back).
                         if (selected) {
                             nav.popBackStack(tab.route, inclusive = false)
                             return@NavigationBarItem
@@ -256,8 +220,8 @@ private fun BottomBar(nav: NavHostController) {
                     icon = { Icon(tab.icon, contentDescription = null) },
                     label = { Text(tab.label, maxLines = 1, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Pt.Encre, selectedTextColor = Pt.Encre, indicatorColor = Color.Transparent,
-                        unselectedIconColor = Pt.Mute, unselectedTextColor = Pt.Mute,
+                        selectedIconColor = Pt.ink, selectedTextColor = Pt.ink, indicatorColor = Color.Transparent,
+                        unselectedIconColor = Pt.mute, unselectedTextColor = Pt.mute,
                     ),
                 )
             }
@@ -268,26 +232,20 @@ private fun BottomBar(nav: NavHostController) {
 @Composable
 private fun Graph(nav: NavHostController, modifier: Modifier) {
     val back: () -> Unit = { nav.popBackStack() }
-    NavHost(nav, startDestination = Routes.ACCUEIL, modifier = modifier) {
-        composable(Routes.ACCUEIL) { AccueilScreen(nav) }
-        composable(Routes.BOURSE) { PortefeuilleScreen(nav) }
-        composable(Routes.DEPENSES) { DepensesScreen(nav) }
-        composable(Routes.ANALYSES) { AnalysesScreen(nav, back) }
-        composable(Routes.PLUS) { PlusScreen(nav) }
-        composable(Routes.TITRE, arguments = listOf(navArgument("symbole") { type = NavType.StringType })) {
-            TitreScreen(it.arguments?.getString("symbole").orEmpty(), back)
+    NavHost(nav, startDestination = Routes.TODAY, modifier = modifier) {
+        composable(Routes.TODAY) { TodayScreen() }
+        composable(Routes.PLAN) { PlanScreen() }
+        composable(Routes.GOAL) { GoalScreen() }
+        composable(Routes.SESSIONS) { SessionsScreen() }
+        composable(Routes.PROGRESS) { ProgressScreen() }
+        composable(Routes.LIBRARY) { LibraryScreen(back) }
+        composable(Routes.NEW_PLAN) { GeneratorScreen(back) }
+        composable(Routes.SETTINGS) { SettingsScreen(back) }
+        composable(Routes.ACTIVITY, arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+            ActivityScreen(it.arguments?.getString("id").orEmpty(), back)
         }
-        composable(Routes.ANALYSE, arguments = listOf(navArgument("id") { type = NavType.IntType })) {
-            AnalyseScreen(it.arguments?.getInt("id") ?: 0, nav, back)
+        composable(Routes.LOGIN, arguments = listOf(navArgument("url") { type = NavType.StringType }, navArgument("back") { type = NavType.StringType })) {
+            LoginScreen(it.arguments?.getString("url").orEmpty(), it.arguments?.getString("back").orEmpty(), back)
         }
-        composable(Routes.OPERATIONS) { OperationsScreen(back) }
-        composable(Routes.VENDEURS) { VendeursScreen(back) }
-        composable(Routes.CARTES) { CartesScreen(back) }
-        composable(Routes.PROJECTION) { ProjectionScreen() }
-        composable(Routes.AJOUTER) { AjouterScreen(back) }
-        composable(Routes.ORDRES) { OrdresScreen(back) }
-        composable(Routes.ALERTES) { AlertesScreen(back) }
-        composable(Routes.REGLAGES) { ReglagesScreen(nav, back) }
-        composable(Routes.CMB) { CmbConsentScreen(back) }
     }
 }
