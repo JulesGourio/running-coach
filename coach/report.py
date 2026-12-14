@@ -6,6 +6,8 @@ import json
 import statistics
 from datetime import date, timedelta
 
+from coach import goals as gl
+from coach import profile as pf
 from coach.config import Settings
 from coach.db import DB
 
@@ -14,6 +16,11 @@ QUALITY_CATS = ("VMA", "Seuil", "Allure", "Tempo", "Fartlek", "Côtes", "Course"
 
 def _n(x: float, dec: int = 1) -> str:
     return f"{x:.{dec}f}".replace(".", ",")
+
+
+def _time(sec: float) -> str:
+    h, m, x = int(sec // 3600), int(sec % 3600 // 60), int(sec % 60)
+    return f"{h}:{m:02d}:{x:02d}" if h else f"{m}:{x:02d}"
 
 
 def _mean(xs: list[float]) -> float | None:
@@ -30,7 +37,6 @@ def build(db: DB, s: Settings, week_start: date) -> dict:
     from coach import alerts as al
     from coach import plan_edit as pe
     from coach import service
-    a = service.athlete(db, s)
     ws, we = week_start, week_start + timedelta(days=6)
     iso = lambda d: d.isoformat()  # noqa: E731
 
@@ -73,10 +79,12 @@ def build(db: DB, s: Settings, week_start: date) -> dict:
     hrv_w, hrv_p = _mean([d.get("hrv") for d in week_daily]), _mean([d.get("hrv") for d in prev_daily])
     nights = [n for n in db.sleep(iso(ws + timedelta(days=1))) if n["date"] <= iso(we + timedelta(days=1))]
     sleep_avg = _mean([n.get("total_min") for n in nights])
-    short = sum(1 for n in nights if (n.get("total_min") or 0) < 420)
+    sleep_low = pf.load(db).sleep_target_min - 60
+    short = sum(1 for n in nights if (n.get("total_min") or 0) < sleep_low)
     naps = sum(1 for n in nights if n.get("naps_min"))
 
-    track = {t["week"]: t for t in json.loads(db.get_meta("goal_track") or "[]")}
+    race = gl.race(db, s)
+    track = {t["week"]: t for t in json.loads(db.get_meta("goal_track") or "[]") if race and t.get("goal", "env") == race.id}
     est_now = track.get(iso(ws), {}).get("estimate")
     est_prev = track.get(iso(ws - timedelta(days=7)), {}).get("estimate")
 
@@ -96,19 +104,19 @@ def build(db: DB, s: Settings, week_start: date) -> dict:
     if key:
         lines.append("Séances clés : " + " ; ".join(f"{x['headline']}" + (f" ({x['findings'][0].rstrip('.')})" if x.get("findings") else "") for x in key) + ".")
     if sleep_avg:
-        lines.append(f"Sommeil : {_n(sleep_avg / 60)} h par jour en moyenne, {short} nuit{'s' if short > 1 else ''} sous 7 h"
+        lines.append(f"Sommeil : {_n(sleep_avg / 60)} h par jour en moyenne, {short} nuit{'s' if short > 1 else ''} sous {al._hm(sleep_low)}"
                      + (f", {naps} sieste{'s' if naps > 1 else ''}." if naps else "."))
     if rhr_w and rhr_p:
         lines.append(f"FC de repos {_n(rhr_w, 0)} bpm ({'+' if rhr_w >= rhr_p else '−'}{_n(abs(rhr_w - rhr_p), 0)} vs les 4 semaines d'avant)"
                      + (f", VFC {_n(hrv_w, 0)} ms ({'+' if hrv_w >= hrv_p else '−'}{_n(abs(hrv_w - hrv_p), 0)})." if hrv_w and hrv_p else "."))
     if est_now and est_prev:
         diff = est_now - est_prev
-        lines.append(f"10 km estimé : {int(est_now // 60)}:{int(est_now % 60):02d} ({'−' if diff < 0 else '+'}{abs(diff):.0f} s sur la semaine).")
+        lines.append(f"{gl.distance_label(race.distance_m)} estimé : {_time(est_now)} ({'−' if diff < 0 else '+'}{abs(diff):.0f} s sur la semaine).")
 
     if len(missed) >= 2:
         props.append("Deux séances ou plus manquées : ne pas tout rattraper, garder la semaine suivante telle quelle.")
-    if sleep_avg and sleep_avg < 420:
-        props.append("Sommeil sous 7 h en moyenne : avancer le coucher de 30 min, surtout la veille des séances dures.")
+    if sleep_avg and sleep_avg < sleep_low:
+        props.append(f"Sommeil sous {al._hm(sleep_low)} en moyenne : avancer le coucher de 30 min, surtout la veille des séances dures.")
     if ratio and max(ratio) >= 1.5:
         props.append(f"Ratio de charge monté à {_n(max(ratio), 2)} : alléger de 20 % les séances de la semaine suivante.")
     if rhr_w and rhr_p and rhr_w >= rhr_p + 4:

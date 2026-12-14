@@ -1,0 +1,1 @@
+{"name": "Running Coach", "short_name": "Coach", "lang": "fr", "start_url": "/", "display": "standalone", "background_color": "#F3F4F7", "theme_color": "#0E1320", "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}

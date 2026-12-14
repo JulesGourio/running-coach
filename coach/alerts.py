@@ -5,6 +5,7 @@ from __future__ import annotations
 import statistics
 from datetime import date, timedelta
 
+from coach import profile as pf
 from coach.config import Settings
 from coach.db import DB
 
@@ -13,6 +14,10 @@ HARD = ("VMA", "Seuil", "Allure", "Tempo", "Fartlek", "Côtes", "Course", "Sorti
 
 def _n(x: float, dec: int = 1) -> str:
     return f"{x:.{dec}f}".replace(".", ",")
+
+
+def _hm(minutes: float) -> str:
+    return f"{int(minutes // 60)} h" + (f" {int(minutes % 60):02d}" if minutes % 60 else "")
 
 
 def _alert(level: str, title: str, detail: str, advice: str) -> dict:
@@ -25,20 +30,21 @@ def alerts(db: DB, s: Settings, today: date | None = None) -> list[dict]:
     today = today or date.today()
     out = []
     a = service.athlete(db, s)
+    target = pf.load(db).sleep_target_min
 
     # upcoming hard session (plan) in the next 2 days
     upcoming = [d for d in db.plan_days(today.isoformat(), (today + timedelta(days=2)).isoformat())
-                if any(pe.is_quality_course(c, a.threshold_pace) or pe.course_km(c) >= 16 for c in pe.day_courses(d))
+                if any(pe.is_quality_course(c, a.threshold_pace) or pe.course_km(c) * 1000 >= a.long_run_m for c in pe.day_courses(d))
                 and not pe.day_is_done(d)]
     upto = today.isoformat()
     nights = [n for n in db.sleep((today - timedelta(days=4)).isoformat()) if n["date"] <= upto][-3:]
-    short = [n for n in nights if (n.get("total_min") or 0) < 390]
+    short = [n for n in nights if (n.get("total_min") or 0) < target - 90]
     if upcoming and len(short) >= 2:
         d = upcoming[0]
-        out.append(_alert("rouge" if len(short) == 3 and all((n["total_min"] or 0) < 360 for n in nights) else "orange",
+        out.append(_alert("rouge" if len(short) == 3 and all((n["total_min"] or 0) < target - 120 for n in nights) else "orange",
                           f"Sommeil court avant la séance du {d['date']}",
-                          f"{len(short)} des 3 dernières nuits sous 6 h 30 ({', '.join(_n((n['total_min'] or 0) / 60) + ' h' for n in nights)}).",
-                          "Vise 8 h 30 cette nuit ; si la nuit reste courte, allège la séance de 20 % (page Plan)."))
+                          f"{len(short)} des 3 dernières nuits sous {_hm(target - 90)} ({', '.join(_n((n['total_min'] or 0) / 60) + ' h' for n in nights)}).",
+                          f"Vise {_hm(target + 30)} cette nuit ; si la nuit reste courte, allège la séance de 20 % (page Plan)."))
 
     daily = [d for d in db.daily((today - timedelta(days=35)).isoformat()) if d["date"] <= upto]
     rhr = [d["rhr"] for d in daily if d.get("rhr")]
@@ -65,9 +71,9 @@ def alerts(db: DB, s: Settings, today: date | None = None) -> list[dict]:
                           "Pas d'ajout de volume cette semaine ; garde une vraie journée facile entre les séances dures."))
 
     week = [n for n in db.sleep((today - timedelta(days=7)).isoformat()) if n["date"] <= upto]
-    debt = sum(max(0, 480 - (n.get("total_min") or 0)) for n in week)
+    debt = sum(max(0, target - (n.get("total_min") or 0)) for n in week)
     if len(week) >= 5 and debt >= 300:
-        out.append(_alert("orange", "Dette de sommeil", f"{_n(debt / 60)} h sous l'objectif de 8 h sur les 7 dernières nuits.",
+        out.append(_alert("orange", "Dette de sommeil", f"{_n(debt / 60)} h sous ton objectif de {_hm(target)} sur les 7 dernières nuits.",
                           "Couche-toi plus tôt 2-3 soirs de suite ; une sieste de 20-30 min aide aussi."))
 
     runs = db.activities((today - timedelta(days=34)).isoformat(), upto)
@@ -82,7 +88,7 @@ def alerts(db: DB, s: Settings, today: date | None = None) -> list[dict]:
     missed = [p for p in service.plan_view(db, s, back=7, ahead=0) if p["status"] == "manquée"
               and p.get("kind") in ("vma", "seuil", "specifique", "longue_specifique")]
     if len(missed) >= 2:
-        out.append(_alert("info", f"{len(missed)} séances de qualité manquées cette semaine",
+        out.append(_alert("info", f"{len(missed)} séances de qualité manquées ces 7 derniers jours",
                           "Le plan suppose ces séances ; en rattraper plusieurs d'un coup serait pire que de les laisser.",
                           "Reprogramme au plus une séance (suggestion dans la page Plan), la suite du plan reprend normalement."))
     order = {"rouge": 0, "orange": 1, "info": 2}

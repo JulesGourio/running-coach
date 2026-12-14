@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pandas as pd
 
-TARGET_MIN = 480  # 8 h: the usual advice for an endurance athlete in training (adults in general: 7-9 h)
+TARGET_MIN = 480  # default; each athlete sets theirs in the profile (adults in general: 7-9 h)
 PHASE_REF = {"deep_pct": (13, 23), "light_pct": (45, 60), "rem_pct": (20, 25), "awake_pct": (0, 5)}
 PHASE_FR = {"deep_pct": "Profond", "light_pct": "Léger", "rem_pct": "Paradoxal (REM)", "awake_pct": "Éveil"}
 WEEKDAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
@@ -61,20 +61,20 @@ def debt(df: pd.DataFrame, days: int = 7, target: float = TARGET_MIN) -> float:
     return float(np.clip(target - last["total_min"].fillna(0), 0, None).sum()) if len(last) else 0.0
 
 
-def recommended(df: pd.DataFrame, hard_yesterday: bool, load_ratio: float | None, today: date) -> dict:
+def recommended(df: pd.DataFrame, hard_yesterday: bool, load_ratio: float | None, today: date, target: float = TARGET_MIN) -> dict:
     """Sleep advised for the coming night and the matching bedtime, from the usual wake-up time."""
-    mins, why = TARGET_MIN, ["8 h de base pour un coureur à l'entraînement."]
+    mins, why = target, ["Ton objectif de base : " + f"{int(target // 60)} h" + (f" {int(target % 60):02d}" if target % 60 else "") + "."]
     if hard_yesterday:
         mins += 30
         why.append("+30 min : séance dure aujourd'hui.")
     if load_ratio and load_ratio >= 1.3:
         mins += 30
         why.append(f"+30 min : charge élevée (ratio {load_ratio:.2f}).".replace(".", ",", 1))
-    d = debt(df)
+    d = debt(df, target=target)
     if d >= 180:
         mins += 30
         why.append(f"+30 min : dette de {d / 60:.1f} h sur 7 nuits.".replace(".", ","))
-    mins = min(mins, 600)
+    mins = min(mins, max(600, target))
     wake = float(np.nanmedian(df.tail(14)["wake_h"])) if len(df) and df.tail(14)["wake_h"].notna().any() else 7.5
     bed = (wake - mins / 60 - 0.25) % 24  # + ~15 min to fall asleep
     return {"minutes": mins, "reasons": why, "wake": wake, "bedtime": bed, "debt_min": d}

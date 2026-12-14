@@ -48,7 +48,8 @@ def trimp(hr: np.ndarray, a: Athlete) -> float:
     hr = hr[~np.isnan(hr)]
     if not len(hr):
         return 0.0
-    k, b = (0.64, 1.92) if a.sex.upper().startswith("M") else (0.86, 1.67)
+    # Banister's coefficients by sex; their midpoint when the profile doesn't say
+    k, b = {"M": (0.64, 1.92), "F": (0.86, 1.67)}.get((a.sex or "").upper()[:1], (0.75, 1.795))
     hrr = np.clip((hr - a.hr_rest) / (a.hr_max - a.hr_rest), 0, 1.1)
     return float(np.sum(hrr * k * np.exp(b * hrr)) / 60.0)
 

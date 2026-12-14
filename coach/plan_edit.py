@@ -12,7 +12,7 @@ from datetime import date, timedelta
 
 from coach.config import Settings
 from coach.db import DB
-from coach.metrics.intervals import flatten_course, is_quality, is_stride, planned_distance
+from coach.metrics.intervals import flatten_course, is_quality, planned_distance
 from coach.metrics.zones import Athlete
 from coach.text import course_text
 from coach.verdict import fpace
@@ -22,8 +22,19 @@ def _k(v_ms: float) -> str:
     return f"{v_ms * 3.6:.1f}".replace(".", ",")
 
 REST = {"sportType": 4, "courseName": "Repos", "courseDescription": "Jour de repos complet.", "sections": []}
-JOG = (380, 450)
-STRIDES = (190, 210)
+EASY = (330, 370)  # only when a caller gives no easy pace
+
+
+def jog(easy: tuple[float, float]) -> tuple[int, int]:
+    """Pace of a jogged recovery, slower than this athlete's easy running."""
+    return min(1400, round(easy[1] * 1.13)), min(1499, round(easy[1] * 1.34))
+
+
+def strides(easy: tuple[float, float]) -> tuple[int, int]:
+    """Pace of 100 m strides: fast but relaxed, well above VMA."""
+    return max(130, round(easy[0] * 0.63)), max(145, round(easy[0] * 0.70))
+
+
 KINDS = {"warmup": 1, "work": 2, "recovery": 3, "cooldown": 4}
 
 TEMPLATES = {
@@ -31,7 +42,7 @@ TEMPLATES = {
     "footing_acc": "Footing + accélérations",
     "vma": "VMA (répétitions)",
     "seuil": "Seuil (blocs)",
-    "allure": "Allure 10 km (répétitions)",
+    "allure": "Allure objectif (répétitions)",
     "longue": "Sortie longue",
     "longue_allure": "Sortie longue avec allure",
     "test_vma": "Test VMA (6 minutes)",
@@ -71,26 +82,33 @@ def _km(m: float) -> str:
 
 
 def _recovery(p: dict) -> tuple[dict, str]:
+    JOG = jog(p.get("easy", EASY))
     if p.get("rec_unit", "m") == "s":
         return section("recovery", "time", p["rec"], JOG), f"{int(p['rec'])} s trottées"
     return section("recovery", "distance", p["rec"], JOG), f"{int(p['rec'])} m trottés"
 
 
-def default_paces(a: Athlete, vma: float | None, goal_a: float | None = None, goal_b: float | None = None) -> dict:
-    """Pace ranges (s/km, fast then slow) for each template, from the athlete's zones and estimated VMA."""
+def default_paces(a: Athlete, vma: float | None, goal_a: float | None = None, goal_b: float | None = None,
+                  distance_m: float = 10000) -> dict:
+    """Pace ranges (s/km, fast then slow) for each template, from the athlete's zones and estimated VMA. Goal times
+    (s) are over `distance_m`; without any, race pace is what the VMA predicts over that distance."""
+    from coach.metrics.progress import predict_from_vma
     z2 = a.pace_zone_bounds()[1]
     easy = (5 * round(z2[1] / 5), 5 * round(z2[2] / 5))
     thr = a.threshold_pace
     vp = 1000 / vma if vma else thr * 0.88
-    goal = (goal_a / 10 if goal_a else vp / 0.9, goal_b / 10 if goal_b else vp / 0.88)
+    km = distance_m / 1000
+    now = predict_from_vma(1000 / vp, distance_m) / km
+    goal = (goal_a / km if goal_a else goal_b / km if goal_b else now, goal_b / km if goal_b else goal_a / km if goal_a else now * 1.02)
     return {"easy": easy, "seuil": (thr - 7, thr + 3), "allure": (round(goal[0]), round(max(goal) + 1)),
             "vma_short": (round(vp / 1.05) - 4, round(vp / 1.05) + 4),
-            "vma_long": (round(vp / 0.98) - 3, round(vp / 0.98) + 3), "strides": STRIDES}
+            "vma_long": (round(vp / 0.98) - 3, round(vp / 0.98) + 3), "strides": strides(easy)}
 
 
 def build(template: str, p: dict) -> dict:
     """COROS course JSON from a template and its parameters (paces as (fast, slow) in s/km)."""
-    easy = p.get("easy", (300, 335))
+    easy = p.get("easy", EASY)
+    JOG, STRIDES = jog(easy), strides(easy)
     wu = section("warmup", "time", p.get("warmup_s", 900), easy)
     cd = section("cooldown", "time", p.get("cooldown_s", 600), (easy[0], easy[1] + 5))
     if template == "repos":
@@ -108,7 +126,7 @@ def build(template: str, p: dict) -> dict:
     if template in ("vma", "allure"):
         rec, rec_txt = _recovery(p)
         reps, rep_m = int(p["reps"]), p["rep_m"]
-        label = "VMA" if template == "vma" else "Allure 10 km"
+        label = "VMA" if template == "vma" else f"Allure {p.get('race') or 'objectif'}"
         return {"sportType": 1, "courseName": f"{label} {reps}x{int(rep_m)}m",
                 "courseDescription": f"15 min d'échauffement, {reps}x{int(rep_m)} m à {_p(p['pace'])}, "
                                      f"récup {rec_txt}, 10 min de retour au calme.",
@@ -129,11 +147,11 @@ def build(template: str, p: dict) -> dict:
                 "courseDescription": f"Sortie longue en endurance fondamentale ({_p(easy)}).",
                 "sections": [section("work", "distance", m, easy)]}
     if template == "test_vma":
-        guess = p.get("vma_guess", (205, 225))
+        guess = p.get("vma_guess") or (round(easy[0] * 0.68), round(easy[0] * 0.75))
         return {"sportType": 1, "courseName": "Test VMA 6 minutes",
                 "courseDescription": "20 min d'échauffement et 4 accélérations, puis 6 minutes à fond le plus régulier "
                                      "possible (sur piste si possible). Note la distance parcourue : VMA = distance / 100 "
-                                     "(ex. 1700 m = 17 km/h), à saisir dans la page Progression. 15 min de retour au calme.",
+                                     "(ex. 1700 m = 17 km/h), à saisir dans Progrès. 15 min de retour au calme.",
                 "sections": [section("warmup", "time", 1200, easy),
                              group(4, section("work", "distance", 100, STRIDES), section("recovery", "time", 60, JOG)),
                              section("recovery", "time", 120, JOG),
@@ -312,6 +330,11 @@ def day_courses(day: dict) -> list[dict]:
     return [c["json"] for c in day.get("courses") or [] if c.get("json")]
 
 
+def is_local(plan: dict | None) -> bool:
+    """A plan followed in the app only, for athletes without a COROS watch."""
+    return bool(plan) and plan.get("source") == "local"
+
+
 def day_is_done(day: dict) -> bool:
     return any(not re.search(r"not started", c.get("status") or "", re.I) for c in day.get("courses") or [])
 
@@ -375,6 +398,18 @@ async def push_changes(s: Settings, db: DB, changes: list[dict], client=None) ->
             errors += [f"{ch['date']} : {e}" for e in validate(c)]
     if errors:
         raise PlanError(" ; ".join(errors[:10]))
+    if is_local(plan):
+        ran = {a["date"] for a in db.activities(today, today)}
+        for ch in changes:
+            if ch["date"] in ran:
+                db.add_plan_change(ch, "ignorée (déjà faite)")
+                continue
+            courses = [c for c in ch["after"] if c.get("sportType") != 4]
+            db.upsert_plan_day(ch["date"], ch["day_no"], not courses,
+                               [{"status": "Not started", "name": c["courseName"], "json": c} for c in courses])
+            db.add_plan_change(ch, "appliquée")
+        return {"message": "Plan mis à jour.", "skipped": [ch["day_no"] for ch in changes if ch["date"] in ran],
+                "applied": [ch["date"] for ch in changes if ch["date"] not in ran]}
     course_list = [to_coros(c, ch["day_no"]) for ch in sorted(changes, key=lambda x: x["day_no"]) for c in ch["after"]]
 
     async def run(c) -> str:
@@ -420,7 +455,8 @@ def suggestions(db: DB, s: Settings) -> list[dict]:
     soon = [d for d in qual if d["date"] <= (today + timedelta(days=1)).isoformat()]
     if soon and r["level"] == "rouge":
         d = soon[0]
-        easy = build("footing", {"km": 7, "easy": default_paces(a, None)["easy"]})
+        easy = build("footing", {"km": max(3, min(7, round(sum(course_km(c) for c in day_courses(d)) * 0.6))),
+                                 "easy": default_paces(a, None)["easy"]})
         easy["courseDescription"] = "Récupération : footing très facile à la place de la séance de qualité."
         out.append({"title": f"Remplacer la séance du {d['date']} par un footing facile",
                     "why": f"Forme du jour rouge ({r['score']}/100) : {' '.join(r['reasons'])}",
@@ -440,7 +476,9 @@ def suggestions(db: DB, s: Settings) -> list[dict]:
 
     pr = service.progress(db, s)
     vma = pr["vma"]
-    keep = ((s.goal_a or 2400) / 10 - 5, (s.goal_b or 2490) / 10 + 5)
+    goal = pr["goal"]
+    fast, slow = (goal.pace("a") or goal.pace("b"), goal.pace("b") or goal.pace("a")) if goal else (None, None)
+    keep = (fast - 5, slow + 5) if fast else (0, 0)
     vma_days = [d for d in qual if any(any(True for _ in _vma_sections(c, a.threshold_pace, keep)) for c in day_courses(d))]
     sources = [v for v in (vma.get("fractionnes"), vma.get("cardio"), vma.get("seuil"), vma.get("vo2max")) if v]
     if not vma.get("test") and len(sources) > 1 and (max(sources) - min(sources)) * 3.6 >= 1.0:

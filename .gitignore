@@ -6,3 +6,5 @@ data-demo/
 __pycache__/
 *.pyc
 .pytest_cache/
+# Notes personnelles pour Claude (objectif, forme, historique du plan) : modèle dans CLAUDE.local.example.md
+CLAUDE.local.md

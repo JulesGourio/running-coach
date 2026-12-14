@@ -8,11 +8,12 @@ from datetime import date, timedelta
 from typing import Callable
 
 import numpy as np
+import pandas as pd
 
 from coach.config import Settings
 from coach.db import DB
 from coach.fit import read_fit
-from coach.metrics.session import compute_session_metrics
+from coach.metrics.session import compute_session_metrics, effort_factor, grade_series
 from coach.service import athlete
 from coach.sources.coros_mcp import CorosError, CorosMCP
 from coach.sources.coros_web import CorosWeb
@@ -89,7 +90,10 @@ async def sync_history(s: Settings, db: DB, days: int = 365, log: Log = print) -
 
 
 async def refresh_plan(c: CorosMCP, db: DB, start: date | None = None, end: date | None = None) -> dict | None:
-    """Store the in-progress plan (the whole plan by default) locally, in 28-day windows (the COROS maximum)."""
+    """Store the in-progress plan (the whole plan by default) locally, in 28-day windows (the COROS maximum). A plan
+    followed from the app only (no watch) is left alone."""
+    if (json.loads(db.get_meta("plan") or "null") or {}).get("source") == "local":
+        return None
     plan = await c.plan()
     if not plan:
         return None
@@ -161,9 +165,11 @@ def _profile_key(a) -> str:
 
 def estimate_heart_rates(db: DB, days: int = 120) -> dict:
     """HR max: second highest per-activity 99.5th percentile (ignores a single sensor spike).
-    LTHR: best 20-minute average HR while running, the classic field-test proxy for threshold HR."""
+    LTHR: best 20-minute average HR while running, the classic field-test proxy for threshold HR.
+    Threshold pace, for athletes without a watch that gives one: effort speed of each run brought to LTHR along the
+    heart-rate reserve (median of the five best runs), never slower than 95 % of the best 20-minute speed."""
     since = (date.today() - timedelta(days=days)).isoformat()
-    peaks, best20 = [], []
+    peaks, best20, steady, fast20 = [], [], [], []
     for a in db.activities(since):
         if not a["fit_path"]:
             continue
@@ -172,6 +178,11 @@ def estimate_heart_rates(db: DB, days: int = 120) -> dict:
         except Exception:  # noqa: BLE001 - one corrupt file must not stop the estimate
             continue
         hr = rec["hr"].where(rec["speed"] > 1.2)
+        gap = pd.Series(rec["speed"].fillna(0).to_numpy() * effort_factor(grade_series(rec)), index=rec.index)
+        if len(gap) >= 1200 and a.get("sport_type") != 102:
+            fast20.append(float(gap.rolling(1200).mean().max()))
+            if hr.notna().sum() > 900:
+                steady.append((float(gap[hr.notna()].iloc[600:].mean()), float(hr.dropna().iloc[600:].mean())))
         if hr.notna().sum() > 300:
             peaks.append(float(np.nanpercentile(hr, 99.5)))
         if hr.notna().sum() > 1200:
@@ -183,6 +194,13 @@ def estimate_heart_rates(db: DB, days: int = 120) -> dict:
     if best20:
         out["lthr"] = round(max(best20))
         out["hr_max"] = max(out.get("hr_max", 0), round(out["lthr"] / 0.95))
+    if fast20:
+        rhr = [d["rhr"] for d in db.daily(since) if d.get("rhr")]
+        rest, lthr = float(np.median(rhr)) if rhr else 55.0, out.get("lthr")
+        at_lthr = sorted((v * (lthr - rest) / (h - rest) for v, h in steady if h > rest + 40), reverse=True)[:5] if lthr else []
+        speed = max(float(np.median(at_lthr)) if at_lthr else 0.0, 0.95 * max(fast20))
+        if speed > 1.2:
+            out["threshold_pace"] = round(1000 / speed)
     return out
 
 

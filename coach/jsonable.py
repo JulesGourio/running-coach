@@ -26,5 +26,5 @@ def jsonable(o: Any) -> Any:
     if isinstance(o, np.generic):
         o = o.item()
     if isinstance(o, float):
-        return None if math.isnan(o) or math.isinf(o) else round(o, 3)
+        return None if math.isnan(o) or math.isinf(o) else round(o, 5)
     return o

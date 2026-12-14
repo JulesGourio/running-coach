@@ -5,12 +5,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-from coach.plan_edit import JOG, section
+from coach.plan_edit import jog, section
 from coach.verdict import fpace
 
-CATEGORIES = ["Fractionné court", "Fractionné long", "Seuil", "Allure spécifique 10 km", "Pyramides et mixtes", "Côtes"]
+CATEGORIES = ["Reprise", "Fractionné court", "Fractionné long", "Seuil", "Allure spécifique", "Pyramides et mixtes", "Côtes"]
 WALK = (700, 1000)
-REC_PACE = {False: 415, True: 720}  # s/km: jogged (~8,7 km/h) or walked (~5 km/h) recovery
+WALK_PACE = 720  # s/km, ~5 km/h
+
+
+def recovery_pace(easy: tuple[int, int], walk: bool) -> float:
+    """s/km covered during a recovery, walked or jogged at this athlete's pace."""
+    return WALK_PACE if walk else sum(jog(easy)) / 2
 
 
 @dataclass(frozen=True)
@@ -49,9 +54,9 @@ CATALOG = [
     Workout("500", "Fractionné court", "500 m", 8, "m", 500, "vma", 100, 103, 90),
     Workout("600", "Fractionné long", "600 m", 8, "m", 600, "vma", 97, 100, 120),
     Workout("800", "Fractionné long", "800 m", 6, "m", 800, "vma", 96, 100, 120,
-            objective="VMA longue : endurance à haute intensité, clé pour le 10 km."),
+            objective="VMA longue : endurance à haute intensité, clé du 5 km au semi."),
     Workout("1000", "Fractionné long", "1000 m", 6, "m", 1000, "vma", 95, 98, 120,
-            objective="La séance reine du 10 km : temps long au-dessus de l'allure course."),
+            objective="Temps long à haute intensité : la base du 5 km et du 10 km."),
     Workout("1200", "Fractionné long", "1200 m", 5, "m", 1200, "vma", 93, 96, 150),
     Workout("1500", "Fractionné long", "1500 m", 4, "m", 1500, "vma", 91, 94, 150),
     Workout("3min", "Fractionné long", "3 min", 6, "s", 180, "vma", 96, 100, 120),
@@ -62,12 +67,18 @@ CATALOG = [
     Workout("seuil-20", "Seuil", "Seuil 2 × 20 min", 2, "s", 1200, "seuil", 0, 8, 180),
     Workout("seuil-2k", "Seuil", "Seuil 4 × 2000 m", 4, "m", 2000, "seuil", -5, 3, 90),
     Workout("tempo-25", "Seuil", "Tempo 25 min continu", 1, "s", 1500, "seuil", 0, 8, 0),
-    Workout("spe-1k", "Allure spécifique 10 km", "10 × 1000 m allure 10 km", 10, "m", 1000, "objectif", -3, 3, 60,
+    Workout("spe-1k", "Allure spécifique", "10 × 1000 m", 10, "m", 1000, "objectif", -3, 3, 60,
             objective="Habituer le corps à l'allure objectif, récupération courte."),
-    Workout("spe-1600", "Allure spécifique 10 km", "6 × 1600 m allure 10 km", 6, "m", 1600, "objectif", -3, 3, 90),
-    Workout("spe-2k", "Allure spécifique 10 km", "5 × 2000 m allure 10 km", 5, "m", 2000, "objectif", -3, 3, 120,
-            objective="La séance test de fin de préparation : 10 km à l'allure objectif."),
-    Workout("spe-3k", "Allure spécifique 10 km", "3 × 3000 m allure 10 km", 3, "m", 3000, "objectif", -3, 3, 180),
+    Workout("spe-1600", "Allure spécifique", "6 × 1600 m", 6, "m", 1600, "objectif", -3, 3, 90),
+    Workout("spe-2k", "Allure spécifique", "5 × 2000 m", 5, "m", 2000, "objectif", -3, 3, 120,
+            objective="Grosse séance de fin de préparation à l'allure objectif."),
+    Workout("spe-3k", "Allure spécifique", "3 × 3000 m", 3, "m", 3000, "objectif", -3, 3, 180),
+    Workout("spe-400", "Allure spécifique", "12 × 400 m", 12, "m", 400, "objectif", -3, 2, 60,
+            objective="Allure de 5 km sans fatigue excessive, pour apprendre le rythme."),
+    Workout("spe-5k", "Allure spécifique", "3 × 5000 m", 3, "m", 5000, "objectif", -3, 5, 180,
+            objective="Semi et marathon : longues portions à l'allure de course."),
+    Workout("spe-continu", "Allure spécifique", "40 min continu", 1, "s", 2400, "objectif", -3, 5, 0,
+            objective="Tenir l'allure de course sans coupure (semi, marathon)."),
     Workout("pyr", "Pyramides et mixtes", "Pyramide 200-400-600-800-600-400-200", 1, "m", 0, "vma", 0, 0, 0,
             objective="Varier les allures dans une même séance.",
             ladder=((200, 105, 110, 45), (400, 100, 105, 75), (600, 97, 101, 90), (800, 95, 99, 120),
@@ -79,6 +90,18 @@ CATALOG = [
     Workout("cote-30", "Côtes", "10 × 30 s en côte", 10, "s", 30, "cote", 0, 0, 90,
             objective="Force et foulée : côte à 5-8 %, retour en descente trottée."),
     Workout("cote-1", "Côtes", "8 × 1 min en côte", 8, "s", 60, "cote", 0, 0, 120),
+    Workout("cote-3", "Côtes", "6 × 3 min en côte", 6, "s", 180, "cote", 0, 0, 180,
+            objective="Puissance en montée, pour le trail : côte régulière à 6-10 %, descente souple."),
+    Workout("cote-8", "Côtes", "3 × 8 min en côte", 3, "s", 480, "cote", 0, 0, 300,
+            objective="Longues montées à effort de seuil, descente active : spécifique trail de montagne."),
+    Workout("mc-1", "Reprise", "1 min de course / 2 min de marche", 8, "s", 60, "facile", 0, 0, 120,
+            objective="Premiers pas ou retour de blessure : respiration facile, aucune douleur."),
+    Workout("mc-2", "Reprise", "2 min de course / 2 min de marche", 7, "s", 120, "facile", 0, 0, 120),
+    Workout("mc-3", "Reprise", "3 min de course / 2 min de marche", 6, "s", 180, "facile", 0, 0, 120),
+    Workout("mc-5", "Reprise", "5 min de course / 2 min de marche", 5, "s", 300, "facile", 0, 0, 120),
+    Workout("mc-8", "Reprise", "8 min de course / 2 min de marche", 3, "s", 480, "facile", 0, 0, 120),
+    Workout("mc-10", "Reprise", "10 min de course / 1 min de marche", 3, "s", 600, "facile", 0, 0, 60,
+            objective="Dernière marche avant 30 minutes sans s'arrêter."),
 ]
 
 
@@ -98,14 +121,20 @@ def pace_range(w: Workout, vma: float, threshold_pace: float, goal_pace: float, 
     return round(1000 / (vma * 0.95)), round(1000 / (vma * 0.80))  # hills: effort-based, pace only as a guide
 
 
-def _rec_section(value: float, unit: str, walk: bool) -> dict:
-    return section("recovery", "time" if unit == "s" else "distance", value, WALK if walk else JOG)
+def _rec_section(value: float, unit: str, walk: bool, easy: tuple[int, int]) -> dict:
+    return section("recovery", "time" if unit == "s" else "distance", value, WALK if walk else jog(easy))
 
 
 def build(w: Workout, vma: float, threshold_pace: float, goal_pace: float, easy: tuple[int, int],
-          walk: bool = False, warmup_s: int = 1200, cooldown_s: int = 600) -> dict:
-    """COROS course: warm-up, the workout, cool-down."""
+          walk: bool = False, warmup_s: int | None = None, cooldown_s: int | None = None, race: str | None = None) -> dict:
+    """COROS course: warm-up, the workout, cool-down. `race` names the goal pace ("Allure 10 km")."""
     from coach.plan_edit import group
+    if w.category == "Reprise":  # run-walk: walked warm-up, recoveries and cool-down
+        rep = group(w.reps, section("work", "time", w.value, easy), _rec_section(w.rec, "s", True, easy))
+        return {"sportType": 1, "courseName": f"{w.reps} × {w.name}"[:100],
+                "courseDescription": f"5 min de marche, {w.reps} fois {w.name}, 5 min de marche. {w.objective}".strip(),
+                "sections": [section("warmup", "time", 300, WALK), rep, section("cooldown", "time", 300, WALK)]}
+    warmup_s, cooldown_s = warmup_s or WARMUP_S, cooldown_s or COOLDOWN_S
     wu = section("warmup", "time", warmup_s, easy)
     cd = section("cooldown", "time", cooldown_s, (easy[0], easy[1] + 5))
     body = []
@@ -114,18 +143,18 @@ def build(w: Workout, vma: float, threshold_pace: float, goal_pace: float, easy:
             p = (round(1000 / (vma * phi / 100)), round(1000 / (vma * plo / 100)))
             body.append(section("work", "distance", m, p))
             if rec:
-                body.append(_rec_section(rec, "s", walk))
+                body.append(_rec_section(rec, "s", walk, easy))
     else:
         p = pace_range(w, vma, threshold_pace, goal_pace)
         work = section("work", "time" if w.unit == "s" else "distance", w.value, p)
-        rep = work if w.reps == 1 or not w.rec else group(w.reps, work, _rec_section(w.rec, w.rec_unit, walk))
+        rep = work if w.reps == 1 or not w.rec else group(w.reps, work, _rec_section(w.rec, w.rec_unit, walk, easy))
         if w.reps > 1 and not w.rec:
-            rep = group(w.reps, work, _rec_section(30, "s", walk))
+            rep = group(w.reps, work, _rec_section(30, "s", walk, easy))
         for i in range(w.sets):
             body.append(rep)
             if w.sets > 1 and i < w.sets - 1 and w.set_rec_s:
-                body.append(_rec_section(w.set_rec_s, "s", walk))
-    return {"sportType": 1, "courseName": name_of(w)[:100], "courseDescription": describe(w, vma, threshold_pace, goal_pace, walk),
+                body.append(_rec_section(w.set_rec_s, "s", walk, easy))
+    return {"sportType": 1, "courseName": name_of(w, race)[:100], "courseDescription": describe(w, vma, threshold_pace, goal_pace, walk),
             "sections": [wu, *body, cd]}
 
 
@@ -135,18 +164,23 @@ def _len(w: Workout) -> str:
     return f"{w.value / 60:g} min".replace(".", ",") if w.value >= 60 else f"{w.value:g} s"
 
 
-def name_of(w: Workout) -> str:
+def name_of(w: Workout, race: str | None = None) -> str:
+    if w.category == "Reprise":
+        return f"{w.reps} × {w.name}"
     if w.ladder:
         return w.name
     if w.key.startswith(("15-15", "30-30", "45-15")):
         body = f"{w.reps} × {w.name}"
     elif w.reps == 1:
-        return f"{w.category.split(' ')[0]} {_len(w)} continu" if w.intensity != "seuil" else f"Tempo {_len(w)} continu"
+        return f"Allure {race or 'objectif'} {_len(w)} continu" if w.intensity == "objectif" else f"Tempo {_len(w)} continu"
     else:
         body = f"{w.reps} × {_len(w)}"
     pre = {"Fractionné court": "VMA courte", "Fractionné long": "VMA longue", "Seuil": "Seuil",
-           "Allure spécifique 10 km": "Allure 10 km", "Côtes": "Côtes", "Pyramides et mixtes": "Fartlek"}[w.category]
+           "Allure spécifique": f"Allure {race or 'objectif'}", "Côtes": "Côtes", "Pyramides et mixtes": "Fartlek"}[w.category]
     return f"{pre} {f'{w.sets} séries de ' if w.sets > 1 else ''}{body}"
+
+
+WARMUP_S, COOLDOWN_S = 1200, 600
 
 
 def describe(w: Workout, vma: float, threshold_pace: float, goal_pace: float, walk: bool = False) -> str:
@@ -163,10 +197,13 @@ def describe(w: Workout, vma: float, threshold_pace: float, goal_pace: float, wa
 def summary(w: Workout, vma: float, threshold_pace: float, goal_pace: float, easy: tuple[int, int], walk: bool = False) -> dict:
     """Per-rep time or distance, recovery, work volume, total distance and duration (warm-up and cool-down
     included). A walked recovery covers about 60 % of the ground of a jogged one in the same time."""
-    rp = REC_PACE[walk]
+    walk = walk or w.category == "Reprise"
+    rp = recovery_pace(easy, walk)
     how = "marchée" if walk else "trottée"
     if w.ladder:
         lo, hi = round(1000 / (vma * max(b for _, _, b, _ in w.ladder) / 100)), round(1000 / (vma * min(a for _, a, _, _ in w.ladder) / 100))
+    elif w.intensity == "facile":
+        lo, hi = easy
     else:
         lo, hi = pace_range(w, vma, threshold_pace, goal_pace)
     mid = (lo + hi) / 2
@@ -191,9 +228,27 @@ def summary(w: Workout, vma: float, threshold_pace: float, goal_pace: float, eas
         else:
             rec_txt = "effort continu" if w.reps == 1 else f"récup {how}"
     rec_m = rec_s * 1000 / rp
-    total_s = 1200 + 600 + work_s + rec_s
-    total_m = (1800 * easy_speed) + work_m + rec_m
+    around_s = 600 if w.category == "Reprise" else WARMUP_S + COOLDOWN_S
+    total_s = around_s + work_s + rec_s
+    total_m = around_s * (1000 / WALK_PACE if w.category == "Reprise" else easy_speed) + work_m + rec_m
     return {"pace": (lo, hi), "per_rep": per, "rec": rec_txt, "rec_s": rec_s, "rec_m": rec_m, "work_m": work_m, "work_s": work_s, "total_m": total_m, "total_s": total_s}
+
+
+def fit_to_volume(w: Workout, week_km: float, vma: float, threshold_pace: float, goal_pace: float, share: float = 0.18) -> Workout:
+    """Fewer reps (or a shorter block) when the hard part would be more than `share` of the week's distance: the
+    catalogue is written for about 50 km a week."""
+    if w.ladder or w.category == "Reprise" or not week_km:
+        return w
+    lo, hi = pace_range(w, vma, threshold_pace, goal_pace)
+    one = w.value if w.unit == "m" else w.value * 2000 / (lo + hi)
+    allowed = share * week_km * 1000 / (one * w.sets)
+    if allowed >= w.reps:
+        return w
+    if w.reps == 1:
+        step = 60 if w.unit == "s" else 100
+        return replace(w, value=max(600 if w.unit == "s" else 2000, round(w.value * allowed / step) * step))
+    floor = 2 if one >= 1500 else 3 if one >= 600 else 5
+    return replace(w, reps=min(w.reps, max(floor, int(allowed))))
 
 
 def customise(w: Workout, **changes) -> Workout:

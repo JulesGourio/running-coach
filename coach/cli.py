@@ -2,22 +2,21 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import subprocess
+import os
 import sys
 from pathlib import Path
 
-from coach.config import ROOT, get_settings
-from coach.db import DB
+from coach.athletes import MAIN, UnknownAthlete, create, listing, open_athlete
 from coach.sources.coros_mcp import CorosMCP, describe
 
 
 def _db():
-    s = get_settings()
-    return s, DB(s.db_path)
+    """Settings and database of the athlete named by --athlete (or COACH_ATHLETE)."""
+    return open_athlete()
 
 
 async def _probe(interactive: bool) -> None:
-    s = get_settings()
+    s, _ = open_athlete()
     async with CorosMCP(s, interactive=interactive) as c:
         names = await c.tool_names()
     print(f"Connexion COROS officielle OK : {len(names)} outils disponibles.")
@@ -101,13 +100,23 @@ def cmd_status(_: argparse.Namespace) -> None:
         print(f"{x['date']}  {x['headline'] or x['name']}")
 
 
-def cmd_dashboard(_: argparse.Namespace) -> None:
-    subprocess.run([sys.executable, "-m", "streamlit", "run", str(ROOT / "app" / "main.py")], check=False)
+def cmd_app(ns: argparse.Namespace) -> None:
+    import threading
+    import webbrowser
 
-
-def cmd_api(ns: argparse.Namespace) -> None:
     import uvicorn
-    uvicorn.run("coach.api:app", host="127.0.0.1", port=ns.port, reload=False)
+    url = f"http://127.0.0.1:{ns.port}"
+    if not ns.no_browser:
+        threading.Timer(1.2, webbrowser.open, (url,)).start()
+    print(f"Running Coach : {url} (Ctrl+C pour arrêter)")
+    uvicorn.run("coach.api:app", host="127.0.0.1", port=ns.port, log_level="warning")
+
+
+def cmd_athletes(ns: argparse.Namespace) -> None:
+    if ns.add:
+        print(f"Athlète créé : {create(ns.add)}")
+    for a in listing():
+        print(f"{a['slug']:<24} {a['name']}")
 
 
 def main() -> None:
@@ -120,6 +129,7 @@ def main() -> None:
             except ValueError:
                 pass
     p = argparse.ArgumentParser(prog="coach", description="Coach de course à pied branché sur COROS")
+    p.add_argument("--athlete", metavar="NOM", help=f"athlète concerné, tel que listé par « coach athletes » (par défaut : {MAIN})")
     sub = p.add_subparsers(required=True)
     sub.add_parser("login", help="Connexion au serveur officiel COROS (ouvre le navigateur)").set_defaults(fn=cmd_login)
     sub.add_parser("probe", help="Vérifie la connexion COROS officielle").set_defaults(fn=cmd_probe)
@@ -138,12 +148,21 @@ def main() -> None:
     ap.add_argument("--force", action="store_true")
     ap.set_defaults(fn=cmd_analyze)
     sub.add_parser("status", help="Forme du jour et dernières séances").set_defaults(fn=cmd_status)
-    sub.add_parser("dashboard", help="Lance le dashboard Streamlit").set_defaults(fn=cmd_dashboard)
-    api = sub.add_parser("api", help="Lance l'API HTTP locale")
-    api.add_argument("--port", type=int, default=8000)
-    api.set_defaults(fn=cmd_api)
+    for name in ("app", "dashboard"):  # dashboard: the former name
+        dp = sub.add_parser(name, help="Lance l'application dans le navigateur")
+        dp.add_argument("--port", type=int, default=8501)
+        dp.add_argument("--no-browser", action="store_true", help="N'ouvre pas le navigateur")
+        dp.set_defaults(fn=cmd_app)
+    at = sub.add_parser("athletes", help="Liste les athlètes, ou en ajoute un")
+    at.add_argument("--add", metavar="PRÉNOM")
+    at.set_defaults(fn=cmd_athletes)
     ns = p.parse_args()
-    ns.fn(ns)
+    if ns.athlete:
+        os.environ["COACH_ATHLETE"] = ns.athlete
+    try:
+        ns.fn(ns)
+    except UnknownAthlete as e:
+        sys.exit(f"{e.args[0]}. Liste : uv run coach athletes")
 
 
 if __name__ == "__main__":

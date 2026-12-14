@@ -139,12 +139,12 @@ class CorosMCP:
 
     async def __aenter__(self) -> "CorosMCP":
         if not self.interactive and not self.storage.has_tokens():
-            raise NeedsLogin("Pas encore connecté à COROS : lance `uv run coach login`.")
+            raise NeedsLogin("Pas encore connecté à COROS : connecte-toi dans Réglages ou lance `uv run coach login`.")
         cb = _CallbackServer(self.s.oauth_port)
 
         async def redirect(url: str) -> None:
             if not self.interactive:
-                raise NeedsLogin("La connexion COROS a expiré : relance `uv run coach login`.")
+                raise NeedsLogin("La connexion COROS a expiré : reconnecte-toi dans Réglages ou lance `uv run coach login`.")
             cb.start()
             print(f"\nOuvre cette adresse pour autoriser l'accès à COROS :\n{url}\n")
             webbrowser.open(url)

@@ -88,6 +88,9 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_DECODED: dict[str, dict] = {}  # per database: label_id -> (hash of the stored text, decoded analysis)
+
+
 class DB:
     def __init__(self, path: Path | str):
         self.path = str(path)
@@ -140,12 +143,20 @@ class DB:
             args.append(until)
         q += " ORDER BY date DESC, start_ts DESC"
         with self.conn() as c:
-            return [dict(r) for r in c.execute(q, args)]
+            return [self._located(dict(r)) for r in c.execute(q, args)]
+
+    def _located(self, a: dict) -> dict:
+        """FIT paths are stored whole: follow the file when the data folder was moved or copied elsewhere."""
+        if a.get("fit_path"):
+            here = Path(self.path).parent / "fit" / Path(a["fit_path"]).name
+            if str(here) != a["fit_path"] and here.exists():
+                a["fit_path"] = str(here)
+        return a
 
     def activity(self, label_id: str) -> dict | None:
         with self.conn() as c:
             r = c.execute("SELECT * FROM activities WHERE label_id=?", (label_id,)).fetchone()
-            return dict(r) if r else None
+            return self._located(dict(r)) if r else None
 
     # ---- analyses ----
     def save_analysis(self, label_id: str, metrics: dict, verdict: dict) -> None:
@@ -165,10 +176,19 @@ class DB:
                 "verdict": json.loads(r["verdict_json"])}
 
     def analyses(self) -> dict[str, dict]:
+        """Every analysis. Decoding them is the slow part of each screen, so a decoded row is kept in memory as long
+        as its text is the same; callers must not modify what they get."""
+        cache = _DECODED.setdefault(self.path, {})
         with self.conn() as c:
-            rows = c.execute("SELECT * FROM analyses").fetchall()
-        return {r["label_id"]: {"metrics": json.loads(r["metrics_json"]), "verdict": json.loads(r["verdict_json"])}
-                for r in rows}
+            rows = c.execute("SELECT label_id, metrics_json, verdict_json FROM analyses").fetchall()
+        out = {}
+        for r in rows:
+            key = (hash(r["metrics_json"]), hash(r["verdict_json"]))
+            hit = cache.get(r["label_id"])
+            if not hit or hit[0] != key:
+                hit = cache[r["label_id"]] = (key, {"metrics": json.loads(r["metrics_json"]), "verdict": json.loads(r["verdict_json"])})
+            out[r["label_id"]] = hit[1]
+        return out
 
     # ---- coach-written verdicts ----
     def save_verdict(self, label_id: str, text: str, score: float | None) -> None:
@@ -178,6 +198,10 @@ class DB:
                 "written_at=excluded.written_at, score=excluded.score, text=excluded.text",
                 (label_id, now_iso(), score, text),
             )
+
+    def verdicts(self) -> dict[str, dict]:
+        with self.conn() as c:
+            return {r["label_id"]: dict(r) for r in c.execute("SELECT * FROM verdicts")}
 
     def verdict(self, label_id: str) -> dict | None:
         with self.conn() as c:
@@ -232,7 +256,11 @@ class DB:
         return [{"date": r["date"], "day_no": r["day_no"], "rest": bool(r["rest"]),
                  "courses": json.loads(r["courses_json"] or "[]")} for r in rows]
 
-    # ---- meta ----
+    def clear_plan_days(self, since: str) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM plan_days WHERE date>=?", (since,))
+
+    # ---- sleep ----
     SLEEP_COLS = ["score", "total_min", "main_min", "main_period_min", "deep_pct", "light_pct", "rem_pct", "awake_pct",
                   "awake_min", "awake_count", "bedtime", "waketime", "naps_min"]
 

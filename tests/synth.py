@@ -13,7 +13,8 @@ from coach.fit import prepare_records
 START = datetime(2026, 10, 6, 7, 0, 0, tzinfo=timezone.utc)
 
 
-def build(segments: list[dict], hr0: float = 95, drift_bpm_per_h: float = 0.0, start: datetime = START):
+def build(segments: list[dict], hr0: float = 95, drift_bpm_per_h: float = 0.0, start: datetime = START, route=None, cadence: float = 172.0,
+          noise: int | None = None):
     """segments: {"pace": s/km, "hr": target bpm, "sec": duration} or {"pace", "hr", "m": distance}."""
     rows, laps = [], []
     t, dist, hr = 0, 0.0, hr0
@@ -32,7 +33,16 @@ def build(segments: list[dict], hr0: float = 95, drift_bpm_per_h: float = 0.0, s
         laps.append({"start_time": start + timedelta(seconds=lap_t0), "timer_s": float(t - lap_t0),
                      "elapsed_s": float(t - lap_t0), "distance_m": dist - lap_d0, "avg_hr": float(np.mean(hrs)),
                      "avg_speed": speed})
-    df = prepare_records(pd.DataFrame(rows))
+    raw = pd.DataFrame(rows)
+    if route is not None:  # route(distance, total) -> latitude, longitude, altitude
+        raw["lat"], raw["lon"], raw["altitude"] = route(raw["distance"].to_numpy(), dist)
+    if noise is not None:  # slow wander of pace, heart rate and cadence, as on a real run
+        rng = np.random.default_rng(noise)
+        wander = lambda sd, w: pd.Series(rng.normal(0, 1, len(raw))).rolling(w, min_periods=1).mean().to_numpy() * sd * w ** 0.5  # noqa: E731
+        raw["speed"] = (raw["speed"] * (1 + np.clip(wander(0.022, 25), -0.07, 0.07))).clip(lower=0.5)
+        raw["hr"] = (raw["hr"] + wander(1.3, 40)).round()
+        raw["cadence"] = cadence + wander(1.6, 30) + (raw["speed"] - 3.2) * 6
+    df = prepare_records(raw)
     return df, laps
 
 
@@ -62,6 +72,8 @@ def write_fit(path: Path, segments: list[dict], **kw) -> Path:
         m.enhanced_speed = float(r.speed)
         m.heart_rate = int(r.hr)
         m.cadence = int(r.cadence / 2)
+        if r.lat == r.lat:
+            m.position_lat, m.position_long = float(r.lat), float(r.lon)
         m.enhanced_altitude = float(r.altitude)
         recs.append(m)
     b.add_all(recs)

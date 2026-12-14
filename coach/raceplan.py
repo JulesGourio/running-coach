@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import date
 
 import httpx
 import numpy as np
@@ -155,7 +155,12 @@ def watch_course(result: dict, goal_label: str, tolerance: int = 4) -> dict:
     from coach.plan_edit import section
     secs = [section("work", "distance", r["length"], (round(r["pace"]) - tolerance, round(r["pace"]) + tolerance))
             for _, r in result["rows"].iterrows()]
+    while len(secs) > 45:  # ultra: one section for two km, then four…, the watch takes a limited number
+        pairs = [secs[i:i + 2] for i in range(0, len(secs), 2)]
+        secs = [section("work", "distance", sum(x["targetValue"] for x in g), (min(x["intensityValueStart"] for x in g), max(x["intensityValueEnd"] for x in g)))
+                for g in pairs]
     t = result["total"]
-    return {"sportType": 1, "courseName": f"COURSE - {goal_label} (plan km par km)",
-            "courseDescription": f"Allure prévue km par km selon le profil et la météo, objectif {int(t // 60)}:{int(t % 60):02d}. "
+    h, m, x = int(t // 3600), int(t % 3600 // 60), int(t % 60)
+    return {"sportType": 1, "courseName": f"COURSE - {goal_label}"[:80] + " (plan km par km)",
+            "courseDescription": f"Allure prévue km par km selon le profil et la météo, objectif {f'{h}:{m:02d}:{x:02d}' if h else f'{m}:{x:02d}'}. "
                                  "Premier km prudent, garde des forces pour la seconde moitié.", "sections": secs}

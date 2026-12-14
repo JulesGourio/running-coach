@@ -27,7 +27,9 @@ def classify(course: dict | None, metrics: dict, a: Athlete) -> str:
         steps = flatten_course(course)
         q = [st for st in steps if is_quality(st, a.threshold_pace)]
         if q:
-            if len(q) < len([st for st in steps if st.kind == "work"]) and planned_distance(course) >= 14000:
+            if (course.get("courseName") or "").lower().startswith("sortie longue"):
+                return "longue_specifique"
+            if len(q) < len([st for st in steps if st.kind == "work"]) and planned_distance(course) >= 0.875 * a.long_run_m:
                 return "longue_specifique"
             # middle of the target range: a seuil block written 4:12-4:22 is still seuil, not 10 km pace
             ratio = min((st.pace_lo + st.pace_hi) / 2 for st in q) / a.threshold_pace
@@ -36,13 +38,13 @@ def classify(course: dict | None, metrics: dict, a: Athlete) -> str:
             if ratio < 0.93 and rep_m <= 1300:
                 return "vma"
             return "specifique" if ratio < 0.97 else "seuil"
-        return "longue" if planned_distance(course) >= 14000 else "footing"
+        return "longue" if planned_distance(course) >= 0.875 * a.long_run_m else "footing"
     hard = hard_segments(metrics, a)
     fast_s = sum(s["duration_s"] for s in hard if s["avg_pace"] < a.threshold_pace * 1.05)
     tempo_s = sum(s["duration_s"] for s in hard)
     if fast_s >= 180 or tempo_s >= 900:
         return "qualite_libre"
-    return "longue" if (metrics.get("distance_m") or 0) >= 15000 else "footing"
+    return "longue" if (metrics.get("distance_m") or 0) >= 0.94 * a.long_run_m or (metrics.get("moving_s") or 0) >= a.long_run_s else "footing"
 
 
 def hard_segments(metrics: dict, a: Athlete) -> list[dict]:
@@ -94,16 +96,20 @@ def describe_done(metrics: dict, a: Athlete, sport_type: int | None = None) -> d
     dist, mov = metrics.get("distance_m") or 0, metrics.get("moving_s") or 0
     suffix = {101: " (tapis)", 102: " (trail)", 103: " (piste)"}.get(sport_type or 0, "")
     thr = a.threshold_pace
-    long_run = dist >= 16000 or mov >= 75 * 60
+    long_run = dist >= a.long_run_m or mov >= a.long_run_s
     segs = hard_segments(metrics, a)
-    # downhill stretches (trail) are fast without being an effort
-    work = [s for s in segs if s["duration_s"] >= 40 and s.get("grade", 0) > -0.04]
+    # downhill stretches (trail) are fast without being an effort; a lap marked on the watch is a rep whatever the slope
+    work = [s for s in segs if s["duration_s"] >= 40 and (s.get("source") == "tour" or s.get("grade", 0) > -0.04)]
     strides = [s for s in metrics.get("quality_segments") or [] if s["duration_s"] < 40 and s.get("avg_pace")
-               and s["avg_pace"] < thr]
+               and (s["avg_pace"] < thr or s.get("grade", 0) >= 0.04)]
     fast_s = sum(s["duration_s"] for s in work if s["avg_pace"] < thr * 1.05)
     tempo_s = sum(s["duration_s"] for s in work)
     if fast_s < 180 and tempo_s < 900:
         z2_slow = a.pace_zone_bounds()[1][2]
+        if len(strides) >= 9:  # 30/30, short hills: too short for the rules below, too many for strides
+            hill = _median([s.get("grade", 0) for s in strides]) >= 0.04
+            cat, sec = "Côtes" if hill else "VMA courte", 5 * round(_median([s["duration_s"] for s in strides]) / 5)
+            return {"category": cat, "structure": f"{len(strides)} × {sec} s", "label": f"{cat}{suffix} · {len(strides)} × {sec} s"}
         if long_run:
             cat = "Sortie longue"
         elif len(strides) >= 3:
@@ -254,7 +260,7 @@ def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=N
     if metrics.get("hr_p99") and metrics["hr_p99"] > a.hr_max + 2:
         flags.append("fc_max_depassee")
         findings.append(f"FC jusqu'à {metrics['hr_p99']:.0f} bpm, au-dessus de la FC max configurée : "
-                        "vérifie le capteur ou mets à jour ATHLETE_HR_MAX.")
+                        "vérifie le capteur ou corrige ta FC max dans les réglages.")
 
     if not course:
         flags.append("hors_plan")

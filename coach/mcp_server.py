@@ -6,32 +6,41 @@ from datetime import date, timedelta
 from mcp.server.mcpserver import MCPServer
 
 from coach import service
-from coach.config import get_settings
-from coach.db import DB
+from coach.athletes import open_athlete
 from coach.jsonable import jsonable
 
 server = MCPServer(
     "running-coach",
     instructions=(
-        "Analyses d'entraînement de Jules calculées localement à partir des fichiers FIT COROS. "
+        "Analyses d'entraînement d'un coureur, calculées localement à partir de ses fichiers FIT. Son profil et ses objectifs "
+        "(course de n'importe quelle distance, trail, volume, régularité, VMA) sont dans resume et profil : ne suppose rien d'autre. "
         "Temps et allures en secondes (allure en s/km). Pour juger une séance, lis analyse_seance puis rédige "
         "un verdict honnête et précis, et enregistre-le avec enregistrer_verdict. Pour modifier le plan, "
-        "utilise le connecteur COROS de Claude, pas ce serveur."
+        "utilise le connecteur COROS de Claude, pas ce serveur (sauf si le plan est suivi dans l'app seulement)."
     ),
 )
 
 
 def _ctx():
-    s = get_settings()
-    return s, DB(s.db_path)
+    """The athlete of COACH_ATHLETE (see .mcp.json), the main one by default."""
+    return open_athlete()
 
 
 @server.tool()
 def resume() -> dict:
-    """Vue d'ensemble : forme du jour, charge (CTL/ATL/TSB, ACWR, monotonie), prédictions 10 km, projection
-    vers l'objectif, dernières séances notées et séances à venir."""
+    """Vue d'ensemble : forme du jour, charge (CTL/ATL/TSB, ACWR, monotonie), prédiction sur la distance
+    de l'objectif, projection vers l'objectif, dernières séances notées et séances à venir."""
     s, db = _ctx()
     return jsonable(service.overview(db, s))
+
+
+@server.tool()
+def profil() -> dict:
+    """Profil de l'athlète : physiologie et origine de chaque valeur, zones, habitudes, objectifs en cours et passés."""
+    from coach import screens
+    s, db = _ctx()
+    d = screens.settings(db, s)
+    return jsonable({k: d[k] for k in ("profile", "values", "sources", "zones", "goals", "tests")})
 
 
 @server.tool()
@@ -53,7 +62,7 @@ def analyse_seance(label_id: str) -> dict:
 @server.tool()
 def progression() -> dict:
     """Indicateurs de progrès : allure à FC de référence, efficacité, meilleurs efforts sur 90 jours, VMA estimée
-    (fractionnés, seuil COROS, VO2max), prédictions 10 km (fractionnés, COROS, seuil) et leur médiane, projection
+    (fractionnés, seuil COROS, VO2max), prédictions sur la distance de l'objectif (distance_m) et leur médiane, projection
     au jour J et probabilités d'objectif."""
     s, db = _ctx()
     p = service.progress(db, s)
@@ -65,8 +74,8 @@ def progression() -> dict:
 def charge(jours: int = 42) -> dict:
     """Modèle de charge jour par jour (charge, forme CTL, fatigue ATL, fraîcheur TSB, ACWR) et résumé par semaine
     (km, heures, charge, répartition facile / tempo / intense)."""
-    _, db = _ctx()
-    lm = service.load_model(db)
+    s, db = _ctx()
+    lm = service.load_model(db, s)
     since = (date.today() - timedelta(days=jours)).isoformat()
     model = lm["model"]
     return jsonable({"jours": model[model.index >= since], "semaines": lm["weekly"].tail(8),
@@ -84,7 +93,7 @@ def plan(jours_passes: int = 7, jours_a_venir: int = 14) -> dict:
 def bilan_semaine(lundi: str | None = None) -> dict:
     """Bilan d'une semaine (lundi au format AAAA-MM-JJ ; par défaut la dernière semaine complète) : réalisé contre
     prévu jour par jour, séances clés, charge, sommeil, FC de repos et VFC comparées aux 4 semaines d'avant,
-    évolution du 10 km estimé, alertes et ajustements proposés."""
+    évolution du temps estimé, alertes et ajustements proposés."""
     from datetime import date as _d
 
     from coach import report
@@ -103,7 +112,7 @@ def alertes() -> dict:
 
 @server.tool()
 def modifications_plan(nombre: int = 20) -> dict:
-    """Historique des modifications du plan envoyées sur COROS depuis l'appli (jour, avant, après, raison, statut)."""
+    """Historique des modifications du plan envoyées depuis l'app (jour, avant, après, raison, statut)."""
     from coach.plan_edit import describe
     _, db = _ctx()
     return {"modifications": [{"envoyee_le": h["created_at"], "jour": h["date"], "avant": describe(h["before"]),
@@ -113,7 +122,7 @@ def modifications_plan(nombre: int = 20) -> dict:
 
 @server.tool()
 def enregistrer_verdict(label_id: str, texte: str, note: float | None = None) -> str:
-    """Enregistre le verdict rédigé pour une séance ; il s'affiche dans le dashboard."""
+    """Enregistre le verdict rédigé pour une séance ; il s'affiche dans l'app."""
     _, db = _ctx()
     if not db.activity(label_id):
         return f"Séance {label_id} inconnue."

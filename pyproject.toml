@@ -1,7 +1,7 @@
 [project]
 name = "running-coach"
-version = "0.1.0"
-description = "Coach de course à pied local branché sur COROS"
+version = "1.0.0"
+description = "Coach de course à pied local : séances, forme, progrès et plans, pour toutes les montres"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.9",
@@ -9,8 +9,6 @@ dependencies = [
     "fitdecode>=0.10",
     "pandas>=2.2",
     "numpy>=1.26",
-    "streamlit>=1.38",
-    "plotly>=5.22",
     "fastapi>=0.115",
     "uvicorn>=0.30",
     "python-dotenv>=1.0",
@@ -29,6 +27,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["coach"]
+
+[tool.hatch.build.targets.wheel.force-include]
+web = "coach/web"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
