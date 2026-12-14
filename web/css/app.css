@@ -268,3 +268,4 @@ details.more{border:1px solid var(--line);border-radius:var(--r);background:var(
 .stepper>div{display:flex;align-items:center;gap:6px}.stepper output{min-width:22px;text-align:center;font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
 .stepper .ib{width:32px;height:32px;border-radius:9px;border:1px solid var(--line);background:var(--chip);display:flex;align-items:center;justify-content:center;color:var(--ink)}
 .stepper .ib svg{width:16px;height:16px}.stepper .ib:disabled{opacity:.35}
+.plan-row{grid-template-columns:1fr auto;row-gap:10px;align-items:start}.plan-acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.plan-acts input[type=date]{height:32px}

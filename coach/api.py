@@ -311,6 +311,25 @@ def get_library(c: Ctx = C, vma: float | None = None, walk: bool = False):
 
 # ---- sessions outside the plan ------------------------------------------------------------------------------
 
+@app.get("/api/plans")
+def get_plans(c: Ctx = C):
+    from coach import plans
+    return {"plans": plans.view(c[1])}
+
+
+@app.post("/api/plans/{ref}")
+def post_plan_count(ref: str, c: Ctx = C, what: str = Body(..., pattern="^(follow|abandon|resume)$"), value: bool | str | None = Body(None)):
+    """Whether runs are compared to this plan; the runs of its days are then analysed again, in the background."""
+    from coach.sync import analyze
+    s, db = c
+    plan, span = actions.plan_count(db, s, ref, what, value)
+    try:
+        job = jobs.start(s.athlete, "Recalcul des analyses", lambda log: analyze(s, db, log=log, only=span))["id"]
+    except jobs.Busy:
+        job = None
+    return {"plan": plan, "job": job}
+
+
 @app.get("/api/free")
 def get_free(c: Ctx = C):
     return jsonable(actions.free_list(c[1], c[0]))

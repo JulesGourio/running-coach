@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from coach import alerts as al
-from coach import free
+from coach import free, plans
 from coach import athletes, plan_edit, report, service
 from coach import goals as gl
 from coach import history as hist
@@ -129,6 +129,7 @@ def week(db: DB, s: Settings, monday: date, waiting: dict | None = None, vma: fl
     end = monday + timedelta(days=6)
     plan_days = {d["date"]: d for d in db.plan_days(monday.isoformat(), end.isoformat())}
     extra = free.on(db, monday.isoformat(), end.isoformat())
+    counts = plans.Days(db)
     by_day: dict[str, list] = {}
     for x in service.sessions_between(db, monday.isoformat(), end.isoformat(), sports="all"):
         by_day.setdefault(x["date"], []).append(_done(x))
@@ -143,7 +144,8 @@ def week(db: DB, s: Settings, monday: date, waiting: dict | None = None, vma: fl
                      "planned_km": sum(plan_edit.course_km(c) for c in cs), "done_km": sum(x["distance_km"] or 0 for x in runs),
                      "quality": any(plan_edit.is_quality_course(c, a.threshold_pace) for c in cs),
                      "status": "faite" if cs and done else "libre" if done else "repos" if not cs else
-                               "manquée" if d < today else "à venir",
+                               "non suivi" if not counts(d) else "manquée" if d < today else "à venir",
+                     "counted": counts(d),
                      "pending": d in waiting, "editable": row is not None and d >= today and not done})
     return {"start": monday.isoformat(), "end": end.isoformat(), "days": days,
             "planned_km": sum(d["planned_km"] for d in days), "done_km": sum(d["done_km"] for d in days),
@@ -510,7 +512,9 @@ def plan(db: DB, s: Settings, monday: date | None = None) -> dict:
     first = cur - timedelta(weeks=8)
     last = cur + timedelta(weeks=2)
     if meta:
+        mine = next((x for x in plans.view(db) if x["current"]), None)
         out["plan"] = {"name": meta["name"], "start": meta["start"], "end": meta["end"], "local": plan_edit.is_local(meta),
+                       "ref": mine and mine["ref"], "counted": bool(mine and mine["counted"]), "abandoned": mine and mine["abandoned"],
                        "over": meta["end"] < d.isoformat(),
                        "phases": [{k: p.get(k) for k in ("name", "start", "end", "weeks")} for p in meta["phases"]]}
         first = min(first, _monday(date.fromisoformat(meta["start"])) - timedelta(weeks=2))
@@ -541,11 +545,12 @@ def plan(db: DB, s: Settings, monday: date | None = None) -> dict:
                   "phase": next((p["name"] for p in meta["phases"] if p.get("start") and p["start"] <= k.isoformat() <= (p.get("end") or "9999")), None)}
             out["calendar"].append(w)
             k += timedelta(weeks=1)
-        due = [x for w in out["calendar"] for x in w["days"] if x["planned"] and (x["date"] < d.isoformat() or x["status"] == "faite")]
+        due = [x for w in out["calendar"] for x in w["days"] if x["planned"] and x["counted"] and (x["date"] < d.isoformat() or x["status"] == "faite")]
         out["follow"] = {"due": len(due), "done": sum(x["status"] == "faite" for x in due), "km": sum(w["done_km"] for w in out["calendar"]),
                          "km_due": sum(x["planned_km"] for x in due), "sessions": sum(w["n_planned"] for w in out["calendar"])}
     out["week"] = week(db, s, min(max(monday or cur, first), last), waiting, vma)
     out["free"] = free_rows(free.upcoming(db, 120), service.athlete(db, s), vma)
+    out["plans"] = plans.view(db)
     out["history"] = [{"at": h["created_at"], "date": h["date"], "before": plan_edit.describe(h["before"]), "after": plan_edit.describe(h["after"]),
                        "reason": h["reason"], "status": h["status"]} for h in db.plan_changes(30)]
     return out

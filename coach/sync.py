@@ -10,6 +10,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from coach import plans
 from coach.config import Settings
 from coach.db import DB
 from coach.fit import read_fit
@@ -165,7 +166,7 @@ async def _download_missing(db: DB, s: Settings, max_fit: int, download, log: Lo
     return ok, err
 
 
-ANALYSIS = 5
+ANALYSIS = 6  # 6: a run gets a mark only when it looks like the planned session, and only while its plan counts
 
 
 def _profile_key(a) -> str:
@@ -226,8 +227,31 @@ def other_sport_verdict(act: dict, m: dict) -> dict:
             "planned": None, "reps": None, "segments": []}
 
 
-def analyze(s: Settings, db: DB, force: bool = False, log: Log = print) -> int:
+def plan_rates(db: DB) -> list[tuple[str, str]]:
+    """How much of each plan was run as written (share of its past sessions with a run that looks like them). Returns the
+    spans of the plans whose rate changes whether they count, to be analysed again."""
+    an, today, out = db.analyses(), date.today().isoformat(), []
+    by_day: dict[str, list] = {}
+    for x in db.activities():
+        by_day.setdefault(x["date"], []).append(((an.get(x["label_id"]) or {}).get("verdict") or {}).get("match"))
+    rows = {d["date"]: d for d in db.plan_days()}
+    for p in plans.history(db):
+        last = min(p["end"], p.get("abandoned") or p["end"])
+        due = [d for d, r in rows.items() if p["start"] <= d <= last and d < today
+               and any(c.get("json") and c["json"].get("sportType") in (1, 5) for c in r["courses"])]
+        rate = round(sum(any(by_day.get(d, [])) for d in due) / len(due), 2) if len(due) >= 4 else None
+        before = plans.followed(p, p["end"], today)
+        plans.set_rate(db, p["key"], rate)
+        if plans.followed({**p, "rate": rate}, p["end"], today) != before:
+            out.append((p["start"], p["end"]))
+    return out
+
+
+def analyze(s: Settings, db: DB, force: bool = False, log: Log = print, only: tuple[str, str] | None = None,
+            rates: bool = True) -> int:
+    """Analyses the runs not analysed yet (all of them with `force`, or those between the two dates of `only`)."""
     done = db.analyses()
+    redo = {x["label_id"] for x in db.activities(only[0], only[1], sports="all")} if only else set()
     pending = [x for x in db.activities() if x["fit_path"] and x["label_id"] not in done]
     if db.get_meta("analysis") != str(ANALYSIS):
         force = True
@@ -241,9 +265,10 @@ def analyze(s: Settings, db: DB, force: bool = False, log: Log = print) -> int:
         force = True
         db.set_meta("profile_key", key)
     plan = {d["date"]: d for d in db.plan_days()}
+    days = plans.Days(db)
     n = 0
     for act in db.activities(sports="all"):
-        if not act["fit_path"] or (act["label_id"] in done and not force):
+        if not act["fit_path"] or (act["label_id"] in done and not force and act["label_id"] not in redo):
             continue
         try:
             fit = read_fit(act["fit_path"])
@@ -257,10 +282,14 @@ def analyze(s: Settings, db: DB, force: bool = False, log: Log = print) -> int:
             continue
         day = plan.get(act["date"])
         course = next((c["json"] for c in (day or {}).get("courses", []) if c.get("json") and c["json"].get("sportType") in (1, 5)), None)
-        v = judge(m, a, course, fit.records, fit.laps, act.get("sport_type"))
+        owner = days.plan(act["date"])
+        v = judge(m, a, course, fit.records, fit.laps, act.get("sport_type"), "" if days(act["date"]) else plans.why_not(owner, act["date"]))
         db.save_analysis(act["label_id"], m, v)
         n += 1
     db.set_meta("analysis", str(ANALYSIS))
+    if rates:  # a finished plan barely followed stops counting (or counts again): its runs are judged again
+        for span in plan_rates(db):
+            n += analyze(s, db, log=lambda *_: None, only=span, rates=False)
     if n:  # last week's report quotes these analyses
         from coach import report
         report.forget_last_week(db)

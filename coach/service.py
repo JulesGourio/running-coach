@@ -99,8 +99,12 @@ def session_detail(db: DB, label_id: str, with_records: bool = False) -> dict | 
     an = db.analysis(label_id)
     out = {"activity": act, "metrics": (an or {}).get("metrics"), "verdict": (an or {}).get("verdict"),
            "coach_verdict": db.verdict(label_id)}
+    from coach import plans
     day = next((d for d in db.plan_days(act["date"], act["date"])), None)
-    if day:
+    days = plans.Days(db)
+    if day and not days(act["date"]):
+        out["plan_off"] = plans.why_not(days.plan(act["date"]), act["date"])
+    elif day:
         out["planned"] = [{"name": c["name"], "summary": course_text(c.get("json")), "status": c["status"]} for c in day["courses"]]
     if with_records and act.get("fit_path"):
         from coach.fit import read_fit
@@ -381,6 +385,8 @@ def plan_view(db: DB, s: Settings, back: int = 14, ahead: int = 14) -> list[dict
     a = athlete(db, s)
     today = date.today()
     days = db.plan_days((today - timedelta(days=back)).isoformat(), (today + timedelta(days=ahead)).isoformat())
+    from coach import plans
+    counts = plans.Days(db)
     acts_by_day: dict[str, list] = {}
     an = db.analyses()
     for x in db.activities((today - timedelta(days=back)).isoformat()):
@@ -393,6 +399,8 @@ def plan_view(db: DB, s: Settings, back: int = 14, ahead: int = 14) -> list[dict
             status = "repos"
         elif done_acts or any(is_done(c["status"]) for c in d["courses"]):
             status = "faite"
+        elif not counts(d["date"]):
+            status = "non suivi"
         elif d["date"] < today.isoformat():
             status = "manquée"
         else:

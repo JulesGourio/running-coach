@@ -258,3 +258,21 @@ def free_coros(db: DB, s: Settings, where: str, day: str | None = None, params: 
         return {"name": job["args"]["course"]["courseName"], "date": day if where == "date" else None, "where": free.WHERE[where]}
     msg = asyncio.run(free.send(s, db, course, where, day, sid, client))
     return {"message": msg}
+
+
+def plan_count(db: DB, s: Settings, ref: str, what: str, value: Any = None) -> tuple[dict, tuple[str, str]]:
+    """Whether a plan counts: `what` is "follow" (True, False or None for the app to decide), "abandon" (from the day
+    `value`, today by default) or "resume". Returns the plan and the days whose runs are to be judged again."""
+    from coach import plans
+    if what == "follow":
+        if value not in (True, False, None):
+            raise pe.PlanError("Choix inconnu.")
+        p = plans.set_follow(db, ref, value)
+    elif what == "abandon":
+        p = plans.abandon(db, ref, value)
+    elif what == "resume":
+        p = plans.resume(db, ref)
+    else:
+        raise pe.PlanError("Action inconnue.")
+    report.forget_last_week(db)
+    return next(x for x in plans.view(db) if x["ref"] == ref), (p["start"], p["end"])

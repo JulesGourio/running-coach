@@ -51,14 +51,30 @@ def test_another_session_than_planned_gets_no_mark():
     df, laps = build([{"pace": 340, "hr": 150, "sec": 2700}])
     v = judge(compute_session_metrics(df, A), A, VO2_COURSE, df, laps)
     assert v["score"] is None and v["reps"] is None and "autre_seance" in v["flags"]
-    assert v["type"] == "footing" and "Autre séance" in v["findings"][0]
+    assert v["type"] == "footing" and "Pas la séance prévue" in v["findings"][0]
 
 
 def test_much_longer_than_planned_costs_more():
     df, _ = build([{"pace": 355, "hr": 145, "sec": 2900}])
     m = compute_session_metrics(df, A)
-    long = judge({**m, "distance_m": m["distance_m"] * 2}, A, EASY_COURSE, df, [])
-    assert long["score"] < judge(m, A, EASY_COURSE, df, [])["score"] - 1.5
+    long = judge({**m, "distance_m": m["distance_m"] * 1.5}, A, EASY_COURSE, df, [])
+    assert long["score"] < judge(m, A, EASY_COURSE, df, [])["score"] - 1
+
+
+def test_a_run_unlike_the_planned_one_gets_no_mark():
+    """Twice the distance is another session, not a footing run badly: no mark, no comparison."""
+    df, _ = build([{"pace": 355, "hr": 145, "sec": 2900}])
+    m = compute_session_metrics(df, A)
+    v = judge({**m, "distance_m": m["distance_m"] * 2}, A, EASY_COURSE, df, [])
+    assert v["score"] is None and v["planned"] is None and not v["match"] and "autre_seance" in v["flags"]
+    assert not any("prévus" in x for x in v["findings"])
+
+
+def test_a_plan_that_does_not_count_gives_no_mark():
+    df, _ = build([{"pace": 355, "hr": 145, "sec": 2900}])
+    m = compute_session_metrics(df, A)
+    v = judge(m, A, EASY_COURSE, df, [], not_followed="plan abandonné")
+    assert v["score"] is None and v["planned"] is None and v["match"] and "plan_non_suivi" in v["flags"] and "hors_plan" not in v["flags"]
 
 
 def test_easy_run_discipline():
