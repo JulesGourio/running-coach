@@ -309,6 +309,46 @@ def get_library(c: Ctx = C, vma: float | None = None, walk: bool = False):
     return jsonable(plan_ops.library(c[1], c[0], vma, walk))
 
 
+# ---- sessions outside the plan ------------------------------------------------------------------------------
+
+@app.get("/api/free")
+def get_free(c: Ctx = C):
+    return jsonable(actions.free_list(c[1], c[0]))
+
+
+@app.post("/api/free/preview")
+def post_free_preview(c: Ctx = C, params: dict = Body(..., embed=True)):
+    return jsonable(actions.free_preview(c[1], c[0], params))
+
+
+@app.post("/api/free")
+def post_free(c: Ctx = C, day: str = Body(...), params: dict = Body(...)):
+    return jsonable(actions.free_add(c[1], c[0], day, params))
+
+
+@app.put("/api/free/{sid}")
+def put_free(sid: str, c: Ctx = C, day: str | None = Body(None), params: dict | None = Body(None)):
+    return jsonable(actions.free_update(c[1], c[0], sid, day, params))
+
+
+@app.delete("/api/free/{sid}")
+def del_free(sid: str, c: Ctx = C):
+    from coach import free
+    free.delete(c[1], sid)
+    return {"ok": True}
+
+
+@app.post("/api/free/coros")
+def post_free_coros(c: Ctx = C, where: str = Body(..., pattern="^(date|library)$"), day: str | None = Body(None), params: dict | None = Body(None),
+                    sid: str | None = Body(None), keep: bool = Body(False)):
+    """Checks what would go to COROS; with `keep`, sends it (once) in the background."""
+    s, db = c
+    check = actions.free_coros(db, s, where, day, params, sid)
+    if not keep:
+        return check
+    return {"job": jobs.start(s.athlete, "Envoi à COROS", lambda log: actions.free_coros(db, s, where, day, params, sid, keep=True))["id"]}
+
+
 # ---- race day -----------------------------------------------------------------------------------------------
 
 @app.post("/api/race")

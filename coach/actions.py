@@ -5,6 +5,7 @@ import asyncio
 from datetime import date
 from typing import Any, Callable
 
+from coach import free
 from coach import goals as gl
 from coach import profile as pf
 from coach import plan_builder as pb
@@ -70,7 +71,7 @@ def plan_editor(db: DB, s: Settings, day: str) -> dict:
     ran = {a["date"] for a in db.activities(date.today().isoformat())}
     near = [r for r in db.plan_days(date.today().isoformat()) if abs((date.fromisoformat(r["date"]) - d0).days) <= 10 and r["date"] != day
             and not pe.day_is_done(r) and r["date"] not in ran]
-    return {"date": day, "courses": screens._courses(screens.effective(row, waiting), x["a"]), "templates": pe.TEMPLATES,
+    return {"date": day, "courses": screens._courses(screens.effective(row, waiting), x["a"], x["vma"]), "templates": pe.TEMPLATES,
             "paces": x["paces"], "swaps": [{"date": r["date"], "free": not screens.effective(r, waiting), "what": _names(screens.effective(r, waiting))} for r in near]}
 
 
@@ -78,7 +79,7 @@ def plan_change(db: DB, s: Settings, day: str, op: dict, keep: bool = False) -> 
     """Preview of an operation on a day; with `keep`, it joins the changes waiting to be sent."""
     changes = plan_ops.operation(db, s, day, op)
     a = service.athlete(db, s)
-    return {"changes": [{"date": ch["date"], "after": screens._courses(ch["after"], a)} for ch in changes],
+    return {"changes": [{"date": ch["date"], "after": screens._courses(ch["after"], a, screens.vma_now(db, s))} for ch in changes],
             **(plan_ops.keep(db, s, changes) if keep else {"pending": len(screens.pending(db))})}
 
 
@@ -136,12 +137,12 @@ def draft_preview(db: DB, s: Settings, params: dict, keep: bool = False) -> dict
     if keep and p.program in gl.RACES and not cur:  # no need to write the same race twice
         gl.save_goal(db, {"kind": p.program, "label": p.goal, "date": p.race_date.isoformat(), "distance_m": p.distance_m,
                           "ascent_m": p.ascent_m, "target_s": params.get("goal_time") or None, "primary": True}, s)
-    return {**plan_ops.draft_view(db, s, plan), "name": p.name, "id": pb.save_draft(db, p, plan) if keep else None}
+    return {**plan_ops.draft_view(db, s, plan, p.vma), "name": p.name, "id": pb.save_draft(db, p, plan) if keep else None}
 
 
 def draft(db: DB, s: Settings, draft_id: str) -> dict:
     d = _draft(db, draft_id)
-    view = plan_ops.draft_view(db, s, d["plan"])
+    view = plan_ops.draft_view(db, s, d["plan"], d["params"].get("vma"))
     return {**view, **screens.draft_row(d), "weeks": view["weeks"]}
 
 
@@ -160,7 +161,7 @@ def draft_day(db: DB, s: Settings, draft_id: str, day: str, op: dict, keep: bool
     if keep:
         for q, cs in after.items():
             pb.set_draft_day(db, draft_id, q, [c for c in cs if c.get("sportType") != 4])
-    return {"changes": [{"date": q, "after": screens._courses(cs, x["a"])} for q, cs in after.items()]}
+    return {"changes": [{"date": q, "after": screens._courses(cs, x["a"], x["vma"])} for q, cs in after.items()]}
 
 
 def draft_delete(db: DB, draft_id: str) -> None:
@@ -208,3 +209,52 @@ def reread_plan(db: DB, s: Settings) -> None:
 
 def delete_goal(db: DB, s: Settings, goal_id: str) -> None:
     gl.delete_goal(db, goal_id, s)
+
+
+# ---- sessions outside the plan ------------------------------------------------------------------------------
+
+def _free_row(x: dict, a, vma) -> dict:
+    return {"id": x["id"], "date": x["date"], "source": x.get("source") or {}, "sent": x.get("sent") or [],
+            "course": screens._courses([x["course"]], a, vma)[0]}
+
+
+def free_list(db: DB, s: Settings) -> dict:
+    a, vma = service.athlete(db, s), screens.vma_now(db, s)
+    return {"items": [_free_row(x, a, vma) for x in free.upcoming(db, 120)], "coros": coros_connected(s), "coros_days": free.COROS_DAYS,
+            "sent": free.sent(db)[-20:]}
+
+
+def coros_connected(s: Settings) -> bool:
+    from coach.sources import coros
+    return coros.connected(s)
+
+
+def free_course(db: DB, s: Settings, params: dict) -> dict:
+    return plan_ops.workout(params or {}, plan_ops.context(db, s))
+
+
+def free_preview(db: DB, s: Settings, params: dict) -> dict:
+    c = free_course(db, s, params)
+    return {"course": screens._courses([c], service.athlete(db, s), screens.vma_now(db, s))[0]}
+
+
+def free_add(db: DB, s: Settings, day: str, params: dict) -> dict:
+    x = free.add(db, day, free_course(db, s, params), {k: v for k, v in (params or {}).items() if k != "vma_kmh"})
+    return _free_row(x, service.athlete(db, s), screens.vma_now(db, s))
+
+
+def free_update(db: DB, s: Settings, sid: str, day: str | None = None, params: dict | None = None) -> dict:
+    course = free_course(db, s, params) if params else None
+    x = free.update(db, sid, day, course, params)
+    return _free_row(x, service.athlete(db, s), screens.vma_now(db, s))
+
+
+def free_coros(db: DB, s: Settings, where: str, day: str | None = None, params: dict | None = None, sid: str | None = None,
+               keep: bool = False, client=None) -> dict:
+    """What goes to COROS (`keep` False: only checked, nothing is sent), then sends it once."""
+    course = free.get(db, sid)["course"] if sid else free_course(db, s, params or {})
+    job = free.prepare(db, course, where, day)
+    if not keep:
+        return {"name": job["args"]["course"]["courseName"], "date": day if where == "date" else None, "where": free.WHERE[where]}
+    msg = asyncio.run(free.send(s, db, course, where, day, sid, client))
+    return {"message": msg}

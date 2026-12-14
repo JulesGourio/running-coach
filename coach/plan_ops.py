@@ -25,7 +25,7 @@ def context(db: DB, s: Settings) -> dict:
     goal = pr["goal"]
     paces = pe.default_paces(a, vma, goal.target_s if goal else None, pr["distance_m"])
     return {"a": a, "vma": vma, "threshold": a.threshold_pace, "goal_pace": sum(paces["allure"]) / 2, "paces": paces, "goal": goal,
-            "race": gl.distance_label(pr["distance_m"])}
+            "race": gl.distance_label(pr["distance_m"]), "vma_info": pr["vma"]}
 
 
 def day_row(db: DB, day: str) -> dict:
@@ -75,16 +75,26 @@ def custom_workout(prm: dict) -> wk.Workout:
         w = wk.by_key(prm["key"])
     except (StopIteration, KeyError):
         raise pe.PlanError("Séance inconnue.") from None
+    level = int(prm.get("level") or 0)
+    if level not in wk.LEVELS:
+        raise pe.PlanError("Difficulté inconnue.")
     if w.ladder or w.category == "Reprise":
-        return w
+        return wk.at_level(w, level)
     num = {k: float(prm[k]) for k in ("value", "lo", "hi", "rec", "set_rec_s") if prm.get(k) not in (None, "")}
     ints = {k: int(prm[k]) for k in ("reps", "sets") if prm.get(k) not in (None, "")}
     if not (1 <= ints.get("reps", 1) <= 20 and 1 <= ints.get("sets", 1) <= 5 and 10 <= num.get("value", 10) <= 15000 and 0 <= num.get("rec", 0) <= 900):
         raise pe.PlanError("Séance hors limites (20 répétitions et 5 séries au plus).")
-    return wk.customise(w, **num, **ints, rec_unit=prm.get("rec_unit") if prm.get("rec_unit") in ("s", "m") else None)
+    return wk.at_level(wk.customise(w, **num, **ints, rec_unit=prm.get("rec_unit") if prm.get("rec_unit") in ("s", "m") else None), level)
 
 
 def workout(prm: dict, c: dict) -> dict:
+    """A catalogue session with its settings. `vma_kmh`: a VMA the athlete typed in the catalogue screen for these paces
+    (the training VMA otherwise)."""
+    if prm.get("vma_kmh") not in (None, ""):
+        v = float(prm["vma_kmh"])
+        if not 6 <= v <= 26:
+            raise pe.PlanError("VMA entre 6 et 26 km/h.")
+        c = {**c, "vma": v / 3.6}
     return wk.build(custom_workout(prm), c["vma"], c["threshold"], c["goal_pace"], c["paces"]["easy"], walk=bool(prm.get("walk")), race=c["race"])
 
 
@@ -385,7 +395,10 @@ async def push(db: DB, s: Settings, client=None) -> dict:
 
 
 def library(db: DB, s: Settings, vma_kmh: float | None = None, walk: bool = False) -> dict:
+    """The catalogue with this athlete's paces, each session's intensity in % of VMA, and where the VMA comes from. A
+    VMA typed here (a ramp test, a guess) only changes this screen: the plans keep the training VMA."""
     c = context(db, s)
+    info, trained = c["vma_info"], c["vma"]
     if vma_kmh:
         if not 6 <= vma_kmh <= 26:
             raise pe.PlanError("VMA entre 6 et 26 km/h.")
@@ -393,13 +406,18 @@ def library(db: DB, s: Settings, vma_kmh: float | None = None, walk: bool = Fals
     items = []
     for w in wk.CATALOG:
         sm = wk.summary(w, c["vma"], c["threshold"], c["goal_pace"], c["paces"]["easy"], walk)
+        pct = wk.vma_pct(w, c["vma"], c["threshold"], c["goal_pace"], c["paces"]["easy"])
         items.append({"key": w.key, "category": w.category, "name": wk.name_of(w, c["race"]), "objective": w.objective, "intensity": w.intensity,
-                      "editable": not w.ladder and w.category != "Reprise", "fast": sm["pace"][0], "slow": sm["pace"][1],
+                      "editable": not w.ladder and w.category != "Reprise", "fast": sm["pace"][0], "slow": sm["pace"][1], "pct": pct,
                       "per_rep": sm["per_rep"], "recovery": sm["rec"], "km": sm["total_m"] / 1000, "work_km": sm["work_m"] / 1000, "time_s": sm["total_s"],
+                      "work_s": sm["work_s"], "reps": w.reps * w.sets,
                       "params": {"reps": w.reps, "unit": w.unit, "value": w.value, "lo": w.lo, "hi": w.hi, "rec": w.rec, "rec_unit": w.rec_unit,
                                  "sets": w.sets, "set_rec_s": w.set_rec_s}})
     waiting, last = screens.pending(db), (date.today() + timedelta(days=60)).isoformat()
+    peak = info.get("peak")
     return {"categories": wk.CATEGORIES, "items": items, "vma_kmh": c["vma"] * 3.6, "goal_pace": c["goal_pace"], "race": c["race"],
+            "levels": wk.LEVELS, "training_kmh": trained * 3.6, "typed": bool(vma_kmh), "source": service.VMA_SOURCES.get(info.get("source"), ""),
+            "ramp_kmh": peak["vma"] * 3.6 if peak else None, "threshold_pct": 1000 / c["threshold"] / c["vma"] * 100,
             "days": [{"date": d["date"], "what": " + ".join(x["courseName"] for x in screens.effective(d, waiting) if x.get("sportType") != 4)}
                      for d in _open_rows(db, date.today().isoformat()) if d["date"] <= last]}
 
@@ -428,15 +446,15 @@ def draft_params(db: DB, s: Settings, prm: dict) -> pb.Params:
                      vma=vma, threshold_pace=c["threshold"], goal_time=num("goal_time") or level, long_day=int(num("long_day", 6)))
 
 
-def draft_view(db: DB, s: Settings, plan: dict) -> dict:
-    """A plan week by week, for the generator's preview and for a saved draft."""
+def draft_view(db: DB, s: Settings, plan: dict, vma: float | None = None) -> dict:
+    """A plan week by week, for the generator's preview and for a saved draft (`vma`: the one it is written for)."""
     a = service.athlete(db, s)
     start, weeks = date.fromisoformat(plan["start"]), []
     for i in range(plan["weeks"]):
         ws = start + timedelta(weeks=i)
         days = [(ws + timedelta(days=k)).isoformat() for k in range(7)]
         phase = next((p["name"] for p in plan["phases"] if p["start"] <= ws.isoformat() <= p["end"]), "")
-        cells = [{"date": d, "courses": screens._courses(plan["days"].get(d, []), a)} for d in days]
+        cells = [{"date": d, "courses": screens._courses(plan["days"].get(d, []), a, vma)} for d in days]
         weeks.append({"start": ws.isoformat(), "phase": phase, "days": cells, "km": sum(c["km"] for x in cells for c in x["courses"])})
     return {"start": plan["start"], "weeks": weeks, "phases": plan["phases"], "overview": plan["overview"], "templates": pe.TEMPLATES}
 
