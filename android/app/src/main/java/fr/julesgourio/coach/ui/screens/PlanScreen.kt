@@ -61,6 +61,7 @@ import fr.julesgourio.coach.ui.components.actor
 import fr.julesgourio.coach.ui.components.addDays
 import fr.julesgourio.coach.ui.components.args
 import fr.julesgourio.coach.ui.components.bool
+import fr.julesgourio.coach.ui.components.date
 import fr.julesgourio.coach.ui.components.day
 import fr.julesgourio.coach.ui.components.dayw
 import fr.julesgourio.coach.ui.components.family
@@ -185,7 +186,7 @@ private fun Plan(d: JSONObject, p: JSONObject, open: (Open) -> Unit) {
         Trio(
             Triple("Séances faites", if ((fo.int("due") ?: 0) > 0) "${fo.int("done")} / ${fo.int("due")}" else "0 / ${fo.int("sessions") ?: 0}",
                 if (!p.bool("counted")) "plan non suivi" else if ((fo.int("due") ?: 0) == 0) "le plan commence" else if ((fo.int("done") ?: 0) >= (fo.int("due") ?: 1) * 0.9) "tu suis le plan" else "quelques manques"),
-            now?.let { Triple("Cette semaine", "${num(it.num("done_km"))} / ${num(it.num("planned_km"))} km", "${it.int("n_done")} séance(s) sur ${it.int("n_planned")}") },
+            now?.let { Triple("Cette semaine", "${num(it.num("done_km"))} / ${num(it.num("planned_km"))} km", "${plural(it.int("n_done") ?: 0, "séance")} sur ${it.int("n_planned")}") },
             Triple("Depuis le début", km(fo.num("km"), 0), fo.num("km_due")?.let { "pour ${km(it, 0)} prévus" }),
         )
         Acts {
@@ -251,9 +252,11 @@ private fun WeekCard(w: JSONObject, today: String, open: (Open) -> Unit) {
     }
 }
 
+/** « 14 – 20 déc. », or « 29 déc. – 4 janv. » across two months. */
 private fun span(s: String): String {
+    val a = date(s) ?: return day(s)
     val e = addDays(s, 6)
-    return "${day(s).substringBeforeLast(" ").let { if (day(s).split(" ")[1] == day(e).split(" ")[1]) day(s).split(" ")[0] else it }} – ${day(e)}"
+    return if (a.monthValue == date(e)?.monthValue) "${a.dayOfMonth} – ${day(e)}" else "${day(s)} – ${day(e)}"
 }
 
 @Composable

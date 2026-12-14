@@ -130,7 +130,7 @@ private fun Coros(d: JSONObject, state: JSONObject?) {
             sync.lastError?.let { Text(it, color = Pt.down, fontSize = 13.sp) }
         } else {
             Note("Région du compte")
-            Seg(listOf("eu" to "Europe", "us" to "Amérique et monde", "cn" to "Chine"), region, fill = true) { region = it }
+            Seg(listOf("eu" to "Europe", "us" to "Monde", "cn" to "Chine"), region, fill = true) { region = it }
             Acts { Btn("Connecter mon compte COROS", Kind.MAIN) { login() } }
             Note("La page de connexion de COROS s'ouvre dans l'app. Ton mot de passe ne passe jamais par l'app : elle reçoit seulement l'autorisation de lire tes séances et d'écrire ton plan.")
         }

@@ -42,7 +42,9 @@ expose les analyses calculées à partir des fichiers FIT : `profil`, `resume`, 
 `synchroniser`. Pour un bilan de semaine, commence par `bilan_semaine` et `alertes`.
 
 Le type de chaque séance vient de ce qui a été couru (tours de la montre sinon flux GPS), pas du plan ;
-la note sur 10 n'existe que pour une séance prévue (respect du plan). VMA d'entraînement : un test de terrain
+la note sur 10 n'existe que pour une séance prévue (respect du plan), et seulement si ce qui a été couru ressemble à la séance du jour
+(même famille, distance entre 0,6 et 1,6 fois la prévue : `verdict.resembles`) et si le plan compte (`coach/plans.py` : réglable plan par
+plan, coupé pour un plan abandonné, et de lui-même pour un plan terminé suivi à moins de 40 %). VMA d'entraînement : un test de terrain
 (6 min, effort chronométré) prime, sinon les vitesses réellement tenues (deux meilleures séances de 16 semaines, sans filtre de FC), sinon
 la relation FC-vitesse. Un objectif n'a qu'un temps visé, facultatif : c'est l'app qui dit ce qui est réaliste. Une VMA de
 test progressif (VAMEVAL) n'est jamais utilisée pour les allures : elle surestime souvent ce qui se tient en

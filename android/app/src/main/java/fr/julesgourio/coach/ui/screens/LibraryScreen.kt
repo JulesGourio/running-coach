@@ -128,7 +128,7 @@ private fun UseSheet(w: JSONObject, d: JSONObject, coros: Boolean, vma: String?,
         course?.let { c -> Facts(c); Profile(c, 64); Steps(c) }
         Text("Où la mettre", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Pt.ink)
         Note("Jour")
-        DayPicker((0..41).map { addDays(today(), it) }, to) { to = it }
+        DatePick(to, today(), weeksAhead = 26) { to = it }
         Acts {
             Btn("Mettre dans mon calendrier", Kind.MAIN, busy = busy) {
                 act.act("free_add", args("day" to to, "params" to params()), "Séance ajoutée à ton calendrier : ${dayw(to)}", onBusy = { busy = it }) { close() }
@@ -136,7 +136,7 @@ private fun UseSheet(w: JSONObject, d: JSONObject, coros: Boolean, vma: String?,
         }
         if (planDays.isNotEmpty()) {
             Note("Dans mon plan, à la place de")
-            Chips { planDays.take(28).forEach { x -> Chip("${dayw(x.str("date"))} : ${x.str("what")?.takeIf { it.isNotEmpty() } ?: "libre"}", on = pday == x.str("date")) { pday = x.str("date") } } }
+            Chips { planDays.take(14).forEach { x -> Chip("${dayw(x.str("date"))} : ${x.str("what")?.takeIf { it.isNotEmpty() } ?: "libre"}", on = pday == x.str("date")) { pday = x.str("date") } } }
             Acts {
                 Btn("Mettre dans mon plan", enabled = pday != null) {
                     act.plan("plan_change", args("day" to pday, "op" to args("type" to "workout", "params" to params())), "Séance placée dans ton plan.") { close() }

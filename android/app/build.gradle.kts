@@ -65,6 +65,11 @@ android {
         // Captures d'écran (src/test) : variables COACH_ECRANS (JSON de `scripts/ecrans_json.py`) et
         // COACH_CAPTURES (dossier des PNG), voir android/README.md.
         unitTests.isReturnDefaultValues = true
+        unitTests.all { test ->
+            // the Android jars Robolectric downloads: another Maven repository when Central refuses (ROBOLECTRIC_REPO)
+            System.getenv("ROBOLECTRIC_REPO")?.let { test.systemProperty("robolectric.dependency.repo.url", it) }
+            listOf("COACH_ECRANS", "COACH_CAPTURES").forEach { k -> System.getenv(k)?.let { test.environment(k, it) } }
+        }
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"

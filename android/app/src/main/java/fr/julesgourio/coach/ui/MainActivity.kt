@@ -180,7 +180,7 @@ internal fun AppContent(
         var n = 0
         for (f in files) {
             val r = Engine.call("import_fit", "path" to f.absolutePath)
-            if (r is Reply.Ok) n += r.json.optInt("imported") else if (r is Reply.Err) snack.showSnackbar(r.message, withDismissAction = true)
+            if (r is Reply.Ok) n += r.json.optJSONArray("imported")?.length() ?: 0 else if (r is Reply.Err) snack.showSnackbar(r.message, withDismissAction = true)
             f.delete()
         }
         changed()
