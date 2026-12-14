@@ -4,7 +4,7 @@ import { job, refreshState } from "../app.js";
 import * as f from "../format.js";
 import { $, card, confirmBox, dragDays, html, on, tabs, toast, top } from "../ui.js";
 import { aimBox } from "./aim.js";
-import { editor, later, move } from "./editor.js";
+import { editor, later, move, runsForm } from "./editor.js";
 import { cell, road, TABS } from "./plan.js";
 
 const PROGRAMS = { course: "Une course", trail: "Un trail", foncier: "Mon endurance", vma: "Ma vitesse", maintien: "Garder la forme", reprise: "Reprendre" };
@@ -25,8 +25,9 @@ function draftSource(id, v) {
 
 export default async function (el, { state, put }) {
   const [g, pl] = await Promise.all([api("generator"), api("plan")]), drafts = pl.drafts, running = pl.plan && !pl.plan.over;
-  let prog = g.program, days = [...g.run_days], meters = g.distance_m, other = !DIST.some(([m]) => Math.abs(m - meters) < 150), aim = g.goal_time || null, aimOk = true, draft = null;
+  let prog = g.program, meters = g.distance_m, other = !DIST.some(([m]) => Math.abs(m - meters) < 150), aim = g.goal_time || null, aimOk = true, draft = null;
   const race = () => prog === "course" || prog === "trail", touched = new Set();
+  const runs = { start: g.sessions_start, end: g.sessions_end, any: g.any_days, days: [...g.run_days], long: g.long_day };
   el.innerHTML = html`${top("Nouveau plan", "", tabs(TABS, "plan/nouveau"))}<div class="maker"><div class="stack" id="left"></div><div class="stack" id="right"></div></div>`;
   const left = $("#left", el), right = $("#right", el);
   let form, t, n = 0;
@@ -44,7 +45,7 @@ export default async function (el, { state, put }) {
   const params = () => {
     const q = k => form[k]?.value ?? "";
     if (race() && !aimOk) throw new Error(f.AIM_HELP);
-    return { program: prog, date: q("date"), weeks: +q("weeks"), distance_m: race() ? meters : g.distance_m, ascent_m: prog === "trail" ? +q("ascent") : 0, goal: q("goal"), goal_time: race() ? aim : null, run_days: days, long_day: +q("long"), quality: +q("quality"), start_km: +q("start"), peak_km: +q("peak") || null, vma_kmh: +q("vma") || null, name: q("name") };
+    return { program: prog, date: q("date"), weeks: +q("weeks"), distance_m: race() ? meters : g.distance_m, ascent_m: prog === "trail" ? +q("ascent") : 0, goal: q("goal"), goal_time: race() ? aim : null, run_days: runs.days, long_day: runs.long, any_days: runs.any, sessions_start: runs.start, sessions_end: runs.end, quality: +q("quality"), start_km: +q("start"), peak_km: +q("peak") || null, vma_kmh: +q("vma") || null, name: q("name") };
   };
   const look = () => { clearTimeout(t); t = setTimeout(async () => {
     const k = ++n;
@@ -54,15 +55,13 @@ export default async function (el, { state, put }) {
       right.innerHTML = html`${head(v, v.name)}<section class="card"><div class="ch"><h2>Semaine par semaine</h2><button class="btn sm" data-act="edit">Changer des séances</button></div>${calendar(v, false)}</section>`;
     } catch (e) { if (k === n && !draft) right.innerHTML = html`<section class="card"><p class="err">${e.message}</p></section>`; }
   }, 350); };
-  // with more days, the plan can carry more; what the athlete typed is kept
+  // with more runs, the plan can carry more (plan_ops.peak_km); what the athlete typed is kept
   const refit = () => {
-    const weeks = +form.weeks.value || g.weeks, start = +form.start.value || g.start_km;
-    if (!touched.has("peak") && form.peak) form.peak.value = Math.round(Math.min(start * Math.min(1.7, 1 + 0.045 * weeks), Math.max(start * 1.2, 14 * days.length)));
-    if (!touched.has("quality")) form.quality.value = days.length >= 4 ? 2 : 1;
-    form.long.innerHTML = html`${days.map(i => html`<option value="${i}">${f.DAYS_LONG[i]}</option>`)}`;
-    form.long.value = days.includes(long) ? long : days.at(-1) ?? "";
+    const weeks = +form.weeks.value || g.weeks, start = +form.start.value || g.start_km, most = Math.max(runs.start, runs.end);
+    if (!touched.has("peak") && form.peak) form.peak.value = Math.round(Math.min(start * Math.min(1.7, 1 + 0.045 * weeks), Math.max(start * 1.2, 9 * most)));
+    if (!touched.has("quality")) form.quality.value = most >= 4 ? 2 : 1;
   };
-  let long = g.long_day, en = 0;
+  let en = 0;
   // the time, with what the app thinks of it for that distance and that day
   const time = later(async () => {
     const box = $("#aim", left), k = ++en;
@@ -78,18 +77,18 @@ export default async function (el, { state, put }) {
         ${w ? html`<div class="chips">${DIST.map(([m, l]) => html`<button type="button" class="chip" data-act="dist" data-v="${m}" aria-pressed="${String(!other && Math.abs(m - meters) < 150)}">${l}</button>`)}<button type="button" class="chip" data-act="dist" data-v="" aria-pressed="${String(other)}">Autre</button></div>` : ""}
         <div class="f two">${w && other ? html`<label>Distance (km)<input name="km" type="number" min="0.4" max="400" step="any" value="${meters / 1000}"></label>` : ""}${prog === "trail" ? html`<label>Dénivelé + (m)<input name="ascent" type="number" min="0" max="30000" step="50" value="${keep.ascent}"></label>` : ""}<label>${w ? "Date de la course" : "Jusqu'au"}<input name="date" type="date" value="${keep.date}" min="${f.addDays(f.today(), 14)}"></label>${w ? html`<label>Nom<input name="goal" value="${keep.goal}" maxlength="60"></label>` : ""}</div></div>
       ${w ? html`<div class="step"><h3>Ton temps visé</h3><div id="aim"></div></div>` : ""}
-      <div class="step"><h3>Tes jours de course</h3><div class="chips">${f.DAYS_LONG.map((d, i) => html`<button type="button" class="chip" data-act="day" data-v="${i}" aria-pressed="${String(days.includes(i))}">${d.slice(0, 3)}</button>`)}</div><label class="fl">Sortie longue le<select name="long"></select></label></div>
+      <div class="step"><h3>Tes séances par semaine</h3>${g.usual_sessions ? html`<p class="note">Tu cours ${f.num(g.usual_sessions)} fois par semaine en ce moment.</p>` : ""}<div id="runs" class="stack"></div></div>
       <div class="step"><h3>Ton volume</h3><p class="note">${g.usual_km ? `Tu cours environ ${f.num(g.usual_km)} km par semaine en ce moment.` : "Pars de ce que tu cours vraiment en ce moment."}</p><div class="f two"><label>Au départ (km/sem.)<input name="start" type="number" min="5" max="200" value="${keep.start}"></label>${grow ? html`<label>Au plus fort (km/sem.)<input name="peak" type="number" min="5" max="250" value="${keep.peak}"></label>` : ""}</div></div>
       <details class="step" ${touched.has("weeks") || touched.has("vma") ? html`open` : ""}><summary><b>Réglages avancés</b></summary><div class="f two" style="margin-top:12px"><label>Semaines<input name="weeks" type="number" min="3" max="30" value="${keep.weeks}"></label><label>Séances rapides par semaine<select name="quality">${[0, 1, 2, 3].map(x => html`<option ${x === +keep.quality ? html`selected` : ""}>${x}</option>`)}</select></label><label>VMA (km/h)<input name="vma" type="number" min="6" max="26" step="0.1" value="${keep.vma}"></label><label>Nom du plan<input name="name" maxlength="80" value="${keep.name}"></label></div></details></form>
       ${drafts.length ? card("Plans enregistrés", "", html`<div class="list">${drafts.map(x => html`<button type="button" class="row" style="grid-template-columns:1fr auto" data-act="draft" data-id="${x.id}"><span class="nm"><b>${x.name}</b><span>${f.plural(x.weeks, "semaine")}, du ${f.day(x.start)} au ${f.day(x.end)}</span></span>${x.status === "brouillon" ? "" : html`<span class="pill">${x.status}</span>`}</button>`)}</div>`) : ""}`;
     form = $("#q", left);
     form.onsubmit = e => e.preventDefault();
+    runsForm($("#runs", form), runs, () => { refit(); look(); }, { free: true });
     form.oninput = e => {
       const k = e.target.name;
       if (!k || k === "aim" || e.target.type === "range") return;
       touched.add(k);
       if (k === "km") { meters = +e.target.value * 1000; aim = null; }
-      if (k === "long") long = +e.target.value;
       if (k === "date" && !touched.has("weeks") && e.target.value) form.weeks.value = Math.max(3, Math.min(race() ? 16 : 12, Math.round((f.D(f.monday(e.target.value)) - f.D(f.monday(f.today()))) / 6048e5) + 1));
       if (["weeks", "start", "date"].includes(k)) refit();
       if (["km", "date", "ascent"].includes(k)) time();
@@ -108,7 +107,6 @@ export default async function (el, { state, put }) {
   on(el, {
     prog: q => { prog = q.v; fields(); look(); },
     dist: q => { other = !q.v; if (q.v && +q.v !== meters) { meters = +q.v; aim = Math.abs(meters - g.distance_m) < 150 ? g.goal_time || null : null; aimOk = true; } if (form.goal && DIST.some(([, l]) => l === form.goal.value || /^(Semi-marathon|Marathon|\d+ km)$/.test(form.goal.value))) form.goal.value = q.v ? (+q.v === 21097 ? "Semi-marathon" : DIST.find(([m]) => m === +q.v)[1]) : ""; fields(); look(); },
-    day: (q, b) => { const i = +q.v; days = days.includes(i) ? days.filter(x => x !== i) : [...days, i].sort(); b.setAttribute("aria-pressed", days.includes(i)); refit(); look(); },
     start: (q, b) => launch("app", b), coros: (q, b) => launch("coros", b),
     edit: (q, b) => run(b, async () => { const r = await api("drafts", { body: { params: params(), keep: true } }); await openDraft(r.id); scrollTo(0, 0); }),
     draft: (q, b) => run(b, async () => { await openDraft(q.id); scrollTo(0, 0); }), back: () => { draft = null; fields(); look(); },

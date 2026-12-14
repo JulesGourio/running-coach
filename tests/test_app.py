@@ -254,6 +254,25 @@ def test_running_days_change_for_the_rest_of_the_plan(api):
     assert api.post("/api/plan/days", json={"run_days": [2], "long_day": 2}).status_code == 400
 
 
+def test_more_runs_a_week_for_the_rest_of_the_plan(api):
+    did, race = half_plan(api)
+    api.post(f"/api/drafts/{did}/start", json={"where": "app"})
+    weeks = [w["start"] for w in api.get("/api/plan").json()["weeks"] if w["planned"]]
+    count = lambda w: sum(1 for x in planned(api, w).values() if x)  # noqa: E731
+    km = lambda w: api.get(f"/api/plan?week={w}").json()["week"]["planned_km"]  # noqa: E731
+    before = [count(w) for w in weeks]
+    vol = [km(w) for w in weeks]
+    r = api.post("/api/plan/days", json={"any_days": True, "long_day": 6, "sessions": 4, "sessions_end": 6, "keep": True})
+    assert r.status_code == 200, r.text
+    after = [count(w) for w in weeks]
+    assert after[0] == before[0] and after[-1] == before[-1]  # this week and race week stay
+    assert max(after[1:-1]) == 6 and after[1] <= after[-2]
+    for w, v in zip(weeks[1:-1], vol[1:-1]):
+        assert abs(km(w) - v) <= max(6, 0.15 * v)  # about the same volume: short footings grow to 4 km at least
+    assert api.get("/api/generator").json()["any_days"] is True
+    assert api.post("/api/plan/days", json={"run_days": [1, 3, 6], "sessions": 3, "sessions_end": 5}).status_code == 400
+
+
 def test_the_plan_follows_another_race_time(api):
     did, race = half_plan(api)
     api.post(f"/api/drafts/{did}/start", json={"where": "app"})

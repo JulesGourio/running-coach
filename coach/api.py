@@ -230,8 +230,9 @@ def post_bulk(c: Ctx = C, scope: str = Body("week", pattern="^(week|rest)$"), we
 
 
 @app.post("/api/plan/days")
-def post_days(c: Ctx = C, run_days: list[int] = Body(...), long_day: int = Body(6, ge=0, le=6), keep: bool = Body(False)):
-    return actions.plan_days(c[1], c[0], run_days, long_day, keep)
+def post_days(c: Ctx = C, run_days: list[int] = Body([]), long_day: int = Body(6, ge=0, le=6), keep: bool = Body(False),
+              sessions: int | None = Body(None, ge=2, le=7), sessions_end: int | None = Body(None, ge=2, le=7), any_days: bool = Body(False)):
+    return actions.plan_days(c[1], c[0], run_days, long_day, keep, sessions, sessions_end, any_days)
 
 
 @app.post("/api/plan/target")

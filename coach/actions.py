@@ -94,11 +94,13 @@ def _sample(changes: list[dict]) -> list[dict]:
     return [{"date": ch["date"], "before": _names(ch["before"]), "after": _names(ch["after"]), "detail": " + ".join(pe.course_text(c) for c in ch["after"])} for ch in changes[:6]]
 
 
-def plan_days(db: DB, s: Settings, run_days: list[int], long_day: int, keep: bool = False) -> dict:
-    """The rest of the plan on other weekdays; the profile follows, so the next plan starts from them."""
-    changes = plan_ops.change_days(db, s, run_days, long_day)
+def plan_days(db: DB, s: Settings, run_days: list[int], long_day: int, keep: bool = False, sessions: int | None = None,
+              sessions_end: int | None = None, any_days: bool = False) -> dict:
+    """The rest of the plan with other runs a week or on other weekdays; the profile follows, so the next plan starts
+    from them."""
+    changes = plan_ops.change_days(db, s, run_days, long_day, sessions, sessions_end, any_days)
     if keep:
-        pf.update(db, {"run_days": sorted(set(run_days)), "long_day": long_day})
+        pf.update(db, {"long_day": long_day, "any_days": any_days, **({} if any_days else {"run_days": sorted(set(run_days))})})
     return {"days": len(changes), "sample": _sample(changes), **(plan_ops.keep(db, s, changes) if keep else {})}
 
 
@@ -129,6 +131,8 @@ def draft_preview(db: DB, s: Settings, params: dict, keep: bool = False) -> dict
     aim, cur = params.get("goal_time") or None, gl.race(db, s)
     if keep and cur and aim and cur.date == p.race_date.isoformat() and abs(cur.distance_m - p.distance_m) < 500 and cur.target_s != aim:
         gl.save_goal(db, {**cur.__dict__, "target_s": aim}, s)  # one time for a race, wherever it is written
+    if keep:  # the next plan, and "Mes séances", start from these choices
+        pf.update(db, {"long_day": p.long_day, "any_days": p.any_days, **({} if p.any_days else {"run_days": p.run_days})})
     if keep and p.program in gl.RACES and not cur:  # no need to write the same race twice
         gl.save_goal(db, {"kind": p.program, "label": p.goal, "date": p.race_date.isoformat(), "distance_m": p.distance_m,
                           "ascent_m": p.ascent_m, "target_s": params.get("goal_time") or None, "primary": True}, s)
