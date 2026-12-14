@@ -6,6 +6,7 @@ import json
 import re
 import unicodedata
 
+from coach import vault
 from coach.config import Settings, data_root, get_settings
 from coach.db import DB
 
@@ -37,6 +38,14 @@ def listing() -> list[dict]:
     return out
 
 
+def register(slugs: list[str]) -> None:
+    have = {a["slug"] for a in _extra()}
+    new = [{"slug": x} for x in slugs if x not in have]
+    if new:
+        data_root().mkdir(parents=True, exist_ok=True)
+        _registry().write_text(json.dumps([*_extra(), *new], ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def create(name: str) -> str:
     from coach import profile
     name = name.strip()
@@ -48,8 +57,7 @@ def create(name: str) -> str:
     slug, n = base, 2
     while slug in taken:
         slug, n = f"{base}-{n}", n + 1
-    data_root().mkdir(parents=True, exist_ok=True)
-    _registry().write_text(json.dumps([*_extra(), {"slug": slug}], ensure_ascii=False, indent=1), encoding="utf-8")
+    register([slug])
     _, db = open_athlete(slug)
     profile.update(db, {"name": name})
     return slug
@@ -66,4 +74,6 @@ def open_athlete(slug: str | None = None) -> tuple[Settings, DB]:
     region = profile.load(db).coros_region
     if region:
         s.use_region(region)
+    s.coros_email = vault.get(vault.key(s.athlete, "coros_email")) or s.coros_email  # phone only (Android Keystore)
+    s.coros_password = vault.get(vault.key(s.athlete, "coros_password")) or s.coros_password
     return s, db

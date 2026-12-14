@@ -35,8 +35,7 @@ class Goal:
     date: str | None = None
     distance_m: float | None = None
     ascent_m: float = 0
-    target_a: float | None = None  # s, ambitious
-    target_b: float | None = None  # s, realistic
+    target_s: float | None = None  # time aimed at, if any: what is realistic is for the app to say
     value: float | None = None  # target of the goals that aren't a race
     primary: bool = False
     result_s: float | None = None
@@ -55,16 +54,16 @@ class Goal:
         """Flat distance costing about the same: 100 m of climb counts as 1 km (the usual km-effort)."""
         return (self.distance_m or 0) + 10 * (self.ascent_m or 0)
 
-    def pace(self, which: str = "a") -> float | None:
-        t = self.target_a if which == "a" else self.target_b
-        return t / (self.distance_m / 1000) if t and self.distance_m else None
+    @property
+    def pace(self) -> float | None:
+        return self.target_s / (self.distance_m / 1000) if self.target_s and self.distance_m else None
 
 
 def _env_goal(s: Settings) -> list[Goal]:
     if not (s.goal_date and s.goal_distance_m):
         return []
     return [Goal(id="env", kind="course", label=s.goal_label or "Course", date=s.goal_date, distance_m=s.goal_distance_m,
-                 target_a=s.goal_a, target_b=s.goal_b, primary=True)]
+                 target_s=s.goal_time, primary=True)]
 
 
 def all_goals(db: DB, s: Settings | None = None) -> list[Goal]:
@@ -72,7 +71,8 @@ def all_goals(db: DB, s: Settings | None = None) -> list[Goal]:
     if raw is None:
         return _env_goal(s) if s else []  # .env goal of an existing install, until goals are edited in the app
     known = {f.name for f in fields(Goal)}
-    return [Goal(**{k: v for k, v in g.items() if k in known}) for g in json.loads(raw)]
+    # goals saved before version 2 had two times, ambitious (a) and realistic (b): the first one is kept
+    return [Goal(**{"target_s": g.get("target_a") or g.get("target_b"), **{k: v for k, v in g.items() if k in known}}) for g in json.loads(raw)]
 
 
 def _save(db: DB, goals: list[Goal]) -> None:
@@ -109,11 +109,10 @@ def save_goal(db: DB, data: dict, s: Settings | None = None) -> Goal:
             raise GoalError("Date de la course : requise.") from None
         g.distance_m = _num(merged.get("distance_m"), "Distance (m)", 400, 400000, required=True)
         g.ascent_m = _num(merged.get("ascent_m"), "Dénivelé positif (m)", 0, 30000) or 0
-        g.target_a = _num(merged.get("target_a"), "Temps ambitieux (s)", 60, 400000)
-        g.target_b = _num(merged.get("target_b"), "Temps réaliste (s)", 60, 400000)
+        g.target_s = _num(merged.get("target_s"), "Temps visé (s)", 60, 400000)
         g.result_s = _num(merged.get("result_s"), "Résultat (s)", 60, 400000)
-        if g.target_a and g.target_b and g.target_b < g.target_a:
-            raise GoalError("Le temps réaliste doit être plus long que le temps ambitieux.")
+        if g.target_s and not 120 <= g.target_s / (g.distance_m / 1000) <= 1499:
+            raise GoalError("Temps visé : il donne une allure impossible sur cette distance.")
     else:
         lo, hi = LIMITS[kind]
         g.value = _num(merged.get("value"), KINDS[kind], lo, hi, required=True)
@@ -159,6 +158,15 @@ def race(db: DB, s: Settings | None = None, today: date | None = None) -> Goal |
     return min(ahead, key=lambda x: x.date) if ahead else None
 
 
+def _run_of(db: DB, g: Goal) -> dict | None:
+    return next((a for a in db.activities(g.date, g.date)
+                 if a.get("distance_km") and abs(a["distance_km"] * 1000 - g.distance_m) <= 0.06 * g.distance_m), None)
+
+
+def result(db: DB, g: Goal) -> float | None:
+    return g.result_s or (_run_of(db, g) or {}).get("duration_s")
+
+
 def recent_race(db: DB, s: Settings | None = None, today: date | None = None, days: int = 21) -> dict | None:
     """The last race just run, with its time: the one typed in, else the run of that day of about that distance."""
     today = today or date.today()
@@ -166,8 +174,7 @@ def recent_race(db: DB, s: Settings | None = None, today: date | None = None, da
     if not past:
         return None
     g = max(past, key=lambda x: x.date)
-    run = next((a for a in db.activities(g.date, g.date)
-                if a.get("distance_km") and abs(a["distance_km"] * 1000 - g.distance_m) <= 0.06 * g.distance_m), None)
+    run = _run_of(db, g)
     return {"goal": g, "time_s": g.result_s or (run or {}).get("duration_s"), "label_id": (run or {}).get("label_id"),
             "measured": g.result_s is None and run is not None}
 

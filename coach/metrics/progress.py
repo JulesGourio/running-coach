@@ -124,38 +124,68 @@ def predict_from_vma(vma: float, distance_m: float) -> float:
     return t
 
 
-def session_vma(reps: list[dict], threshold_pace: float, hr_max: float | None = None) -> float | None:
-    """VMA (m/s) implied by one interval session: each real rep (faster than threshold pace, 45 s to
-    25 min, no GPS glitch) is scaled by the fraction of VMA a rep of that length is normally run at;
-    the session's value is the median, so one odd rep doesn't drive it. Easy-effort sessions (HR never
-    near max) are skipped: they say little about capacity."""
+MIN_HARD_S = 480          # s of fast running below which reps say nothing: strides and finishing sprints
+VMA_WINDOW_DAYS = 112     # sessions looked at
+VMA_FRESH_DAYS = 56       # a session counts in full for 8 weeks, then loses VMA_FADE a week
+VMA_FADE = 0.005
+
+
+def endurance_correction(km_week: float, distance_m: float, time_s: float) -> float:
+    """What a long race costs to someone who runs little (1.0 = nothing). The decline of `race_vma_fraction` is the one
+    of a runner trained for the distance; past 45 minutes, each kilometre missing from the usual weekly volume makes it
+    steeper. A rule of thumb, in the order of what is seen among amateur runners: about 2 % on a half marathon at
+    30 km a week, 7 % on a marathon."""
+    need = min(80.0, 30 + distance_m / 1000)
+    short = min(1.0, max(0.0, 1 - km_week / need))
+    return 1 + 0.08 * short * math.log(time_s / 2700) if time_s > 2700 else 1.0
+
+
+def reps_vma(reps: list[dict], threshold_pace: float) -> dict | None:
+    """VMA (m/s) implied by the repetitions of one interval session: each real rep (faster than threshold pace, 45 s
+    to 25 min, no GPS glitch) is scaled by the fraction of VMA a rep of that length is normally run at; the median
+    counts, so one odd rep doesn't drive it. Heart rate plays no part: a wrist sensor often misses short reps."""
     reps = [r for r in reps if r.get("avg_pace") and 45 <= r["duration_s"] <= 1500
             and r["avg_pace"] < threshold_pace and 1000 / r["avg_pace"] < 7.0]
-    if len(reps) < 3:
+    if len(reps) < 3 or sum(r["duration_s"] for r in reps) < MIN_HARD_S:
         return None
-    if hr_max:
-        hrs = [r["avg_hr"] for r in reps if r.get("avg_hr")]
-        if hrs and max(hrs) < 0.88 * hr_max:
-            return None
-    ests = sorted(1000 / r["avg_pace"] / rep_vma_fraction(r["duration_s"]) for r in reps)
-    return float(np.median(ests))
+    return {"vma": float(np.median([1000 / r["avg_pace"] / rep_vma_fraction(r["duration_s"]) for r in reps])), "kind": "reps",
+            "n": len(reps), "meters": float(np.median([r["distance_m"] for r in reps])), "pace": float(np.median([r["avg_pace"] for r in reps]))}
 
 
-def estimate_vma(sessions: list[tuple[date, list[dict]]], threshold_pace: float, hr_max: float | None,
-                 end: date, window_days: int = 42) -> dict | None:
-    """VMA from the best interval sessions in the window: the mean of the top two session estimates
-    (the athlete's capacity shows in their best-executed sessions, not in the easy ones)."""
+def continuous_vma(reps: list[dict], records: dict[str, float], threshold_pace: float) -> dict | None:
+    """VMA implied by the best stretch of one run held without a break for 6 minutes or more: its speed over the
+    fraction of VMA a race of that duration is run at. Runs far below what threshold pace predicts are left out: an
+    easy run says nothing about capacity."""
+    efforts = [(r["distance_m"], r["duration_s"]) for r in reps if r["duration_s"] >= 360 and r.get("distance_m")]
+    efforts += [(float(m), t) for m, t in (records or {}).items() if float(m) >= 2000 and t >= 360]
+    floor = 0.92 * (1000 / threshold_pace) / THRESHOLD_VMA_FRACTION
+    best = max(((d / t / race_vma_fraction(t), d, t) for d, t in efforts if d / t < 7.0), default=None)
+    if not best or best[0] < floor:
+        return None
+    v, d, t = best
+    return {"vma": float(v), "kind": "continu", "n": 1, "meters": float(d), "pace": t / d * 1000}
+
+
+def session_vma(reps: list[dict], threshold_pace: float, records: dict[str, float] | None = None) -> dict | None:
+    """What one session proves: its repetitions or its best continuous stretch, whichever says more."""
+    found = [x for x in (reps_vma(reps, threshold_pace), continuous_vma(reps, records or {}, threshold_pace)) if x]
+    return max(found, key=lambda x: x["vma"]) if found else None
+
+
+def estimate_vma(sessions: list[dict], threshold_pace: float, end: date) -> dict | None:
+    """VMA from the speeds really held in the last 16 weeks: the mean of the two best sessions (capacity shows in the
+    best-executed sessions, not in the easy ones). Each session is {"date", "reps", "records", ...}; the answer lists
+    every session that counts, best first, so the number can be checked."""
     per = []
-    for d, reps in sessions:
-        if 0 <= (end - d).days < window_days:
-            v = session_vma(reps, threshold_pace, hr_max)
-            if v:
-                per.append((v, d))
+    for x in sessions:
+        age = (end - x["date"]).days
+        if 0 <= age < VMA_WINDOW_DAYS and (v := session_vma(x["reps"], threshold_pace, x.get("records"))):
+            fade = 1 - VMA_FADE * max(0, age - VMA_FRESH_DAYS) / 7
+            per.append({**v, "raw": v["vma"], "vma": v["vma"] * fade, "date": x["date"].isoformat(), "label_id": x.get("label_id")})
     if not per:
         return None
-    per.sort(reverse=True)
-    top = per[:2]
-    return {"vma": float(np.mean([v for v, _ in top])), "sessions": [d.isoformat() for _, d in top]}
+    per.sort(key=lambda p: -p["vma"])
+    return {"vma": float(np.mean([p["vma"] for p in per[:2]])), "sessions": [{**p, "used": i < 2} for i, p in enumerate(per)]}
 
 
 HR_AT_VMA = 0.97  # fraction of max HR reached at VMA speed (the HR-speed line flattens near the top)
@@ -197,7 +227,7 @@ def projection_from_current(current: float, series: list[tuple[date, float]], ta
                             default_gain: float = 0.004, max_gain: float = 0.008, spread: float = 0.0) -> dict:
     """Race-day projection from today's estimate. The weekly improvement rate comes from the recent trend
     when there is enough of it, clamped to [0, max_gain] (a training block doesn't make you slower, and
-    >0.8 %/week over months isn't realistic); otherwise a typical 0.4 %/week. The range spans ±0.3 %/week."""
+    >0.8 %/week over months isn't realistic); otherwise a typical 0.4 %/week, less and less as weeks go by. The range spans ±0.3 %/week."""
     gain, basis = default_gain, "typique"
     if len(series) >= 4 and (series[-1][0] - series[0][0]).days >= 21:
         x = np.array([(d - series[0][0]).days for d, _ in series], float)
@@ -209,7 +239,9 @@ def projection_from_current(current: float, series: list[tuple[date, float]], ta
         if r2 >= 0.5:
             gain, basis = min(max_gain, max(0.0, -coef[0] * 7 / y[-1])), "tendance"
     weeks = max(0.0, (target_day - today).days / 7)
-    at = lambda g: current * (1 - g) ** weeks  # noqa: E731
+    # progress slows down: week after week each one brings a little less (14 weeks count as 6 or 7, 30 as 8)
+    worth = 8 * (1 - math.exp(-weeks / 8))
+    at = lambda g: current * (1 - g) ** worth  # noqa: E731
     # `spread`: half the disagreement between today's estimates, so the range also carries that uncertainty.
     return {"current": current, "projected": at(gain), "low": at(min(max_gain + 0.002, gain + 0.003)) - spread,
             "high": at(max(0.0, gain - 0.003)) + spread, "gain_per_week": gain, "basis": basis, "weeks": weeks,

@@ -2,13 +2,14 @@ import { api } from "../api.js";
 import { plot } from "../charts.js";
 import * as f from "../format.js";
 import { $, card, empty, html, on, seg, tabs, tiles, top } from "../ui.js";
-import { keep, PERIODS, TABS } from "./load.js";
+import { keep, PERIODS } from "./load.js";
+import { TABS } from "./progress.js";
 
 const PH = [["deep_pct", "Profond", "var(--c5)"], ["light_pct", "Léger", "var(--c1)"], ["rem_pct", "Paradoxal", "var(--c3)"]], clock = h => { const m = Math.round(((h % 24) + 24) % 24 * 60); return `${Math.floor(m / 60) % 24}:${String(m % 60).padStart(2, "0")}`; };
 
 export default async function (el, { put }) {
   const draw = async () => {
-    const d = await api("sleep?days=" + keep.days), n = d.nights, head = top("Forme", "", html`${tabs(TABS, "forme/sommeil")}${seg("days", PERIODS, keep.days)}`);
+    const d = await api("sleep?days=" + keep.days), n = d.nights, head = top("Progrès", "", html`${tabs(TABS, "forme/sommeil")}${seg("days", PERIODS, keep.days)}`);
     if (!n.length) { el.innerHTML = html`${head}<div class="grid">${empty("Pas de données de sommeil", "Elles viennent de la montre portée la nuit, avec la synchronisation COROS. Tout le reste de l'app fonctionne sans.")}</div>`; put(); return; }
     const t = d.tonight, r = d.regularity, late = h => h + 12, wd = [...d.weekdays].sort((a, b) => a.day - b.day);
     el.innerHTML = html`${head}<div class="grid">

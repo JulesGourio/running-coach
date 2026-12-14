@@ -54,6 +54,38 @@ def hard_segments(metrics: dict, a: Athlete) -> list[dict]:
             if s.get("avg_pace") and s["avg_pace"] < a.threshold_pace * 1.14]
 
 
+def main_work(metrics: dict, a: Athlete) -> list[dict]:
+    """The part of the hard running that makes the session. What the GPS stream alone finds also holds the brisk run
+    home after the last rep, the progressive warm-up, or a steady run cut in pieces by traffic lights; laps marked on
+    the watch are reps."""
+    # downhill stretches (trail) are fast without being an effort; a lap marked on the watch is a rep whatever the slope
+    work = [s for s in hard_segments(metrics, a) if s["duration_s"] >= 40 and (s.get("source") == "tour" or s.get("grade", 0) > -0.04)]
+    total, moving = sum(s["duration_s"] for s in work), metrics.get("moving_s") or 0
+    if any(s.get("source") == "tour" for s in work):
+        for i in (-1, 0):  # a long lap clearly slower than the others, at the end or at the start, is the run home
+            others = work[:-1] if i else work[1:]
+            if len(others) >= 2 and work[i]["avg_pace"] > 1.025 * max(s["avg_pace"] for s in others) \
+                    and work[i]["duration_s"] > 1.4 * _median([s["duration_s"] for s in others]):
+                work = others
+        return work
+    if len(work) < 2:
+        return work
+    best = min((s["avg_pace"] for s in work if s["duration_s"] >= 0.15 * total), default=None)
+    if best:
+        core = [s for s in work if s["avg_pace"] <= 1.055 * best]
+        longest = max(s["duration_s"] for s in core)
+        core = [s for s in core if s["duration_s"] >= 0.15 * longest]
+        if sum(s["duration_s"] for s in core) >= 0.5 * total and (len(core) > 1 or core[0]["duration_s"] >= 0.3 * moving or len(work) - len(core) <= 1):
+            paces = [s["avg_pace"] for s in core]
+            if len(core) == 1 or max(s["duration_s"] for s in core) <= 1.5 * min(s["duration_s"] for s in core) or max(paces) < 0.97 * a.threshold_pace:
+                return core
+    # fast from start to end: one steady run
+    if moving >= 1200 and (metrics.get("avg_pace") or 999) < a.threshold_pace * 1.14:
+        return [{"duration_s": moving, "distance_m": metrics.get("distance_m") or 0, "avg_pace": metrics["avg_pace"], "source": "flux",
+                 "grade": 0.0, "avg_hr": metrics.get("avg_hr"), "start_idx": work[0]["start_idx"], "end_idx": work[-1]["end_idx"]}]
+    return work
+
+
 CATEGORIES = ["Récupération", "Footing", "Footing + accélérations", "Sortie longue", "Sortie longue avec allure",
               "VMA courte", "VMA longue", "Allure spécifique", "Seuil", "Tempo", "Fartlek", "Côtes", "Course / effort à fond"]
 
@@ -97,9 +129,7 @@ def describe_done(metrics: dict, a: Athlete, sport_type: int | None = None) -> d
     suffix = {101: " (tapis)", 102: " (trail)", 103: " (piste)"}.get(sport_type or 0, "")
     thr = a.threshold_pace
     long_run = dist >= a.long_run_m or mov >= a.long_run_s
-    segs = hard_segments(metrics, a)
-    # downhill stretches (trail) are fast without being an effort; a lap marked on the watch is a rep whatever the slope
-    work = [s for s in segs if s["duration_s"] >= 40 and (s.get("source") == "tour" or s.get("grade", 0) > -0.04)]
+    work = main_work(metrics, a)
     strides = [s for s in metrics.get("quality_segments") or [] if s["duration_s"] < 40 and s.get("avg_pace")
                and (s["avg_pace"] < thr or s.get("grade", 0) >= 0.04)]
     fast_s = sum(s["duration_s"] for s in work if s["avg_pace"] < thr * 1.05)
@@ -149,6 +179,15 @@ def describe_done(metrics: dict, a: Athlete, sport_type: int | None = None) -> d
     return {"category": cat, "structure": struct, "label": f"{cat}{suffix} · {struct}"}
 
 
+OTHER_S = 25  # s/km: reps this far from the target, none of them in it, were not the planned session
+
+
+def _other_session(reps: dict) -> bool:
+    """The athlete ran something else that day: a mark against the plan would be a meaningless zero."""
+    late = [r["delta_s"] for r in reps["reps"] if r["delta_s"] is not None]
+    return bool(reps["n_planned"]) and not reps["n_on_target"] and (not late or abs(_median(late)) > OTHER_S)
+
+
 TYPE_FR = {"footing": "Footing", "longue": "Sortie longue", "longue_specifique": "Sortie longue avec allure spécifique",
            "seuil": "Seuil", "vma": "VMA / VO2max", "specifique": "Allure spécifique", "course": "Course",
            "qualite_libre": "Séance intense (hors plan)"}
@@ -159,7 +198,13 @@ def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=N
     done_type = describe_done(metrics, a, sport_type)
     findings: list[str] = []
     flags: list[str] = []
-    score = 10.0
+    score: float | None = 10.0
+    quality = kind in ("seuil", "vma", "specifique", "longue_specifique", "course") and course and df is not None
+    reps = evaluate_steps(course, df, laps or [], a.threshold_pace) if quality else None
+    if reps and kind != "course" and _other_session(reps):
+        flags.append("autre_seance")
+        findings.append(f"Autre séance que celle prévue ({course.get('courseName')}) : pas de note, l'analyse porte sur ce que tu as couru.")
+        course, reps, quality, kind = None, None, False, classify(None, metrics, a)
     libre_segments: list[dict] = []
     z = metrics.get("zones_hr") or {}
     easy_share = z.get("Z1 récup", 0) + z.get("Z2 endurance", 0)
@@ -173,9 +218,9 @@ def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=N
         done = metrics.get("distance_m") or 0
         if pd_m and abs(done - pd_m) / pd_m > 0.15:
             findings.append(f"Distance : {fkm(done)} au lieu de {fkm(pd_m)} prévus.")
-            score -= 1.0 if done < pd_m else 0.5
+            off = done / pd_m - 1  # the further from the plan, the more it costs; running short costs more than running long
+            score -= min(5.0, 1 + (-off - 0.15) * 8) if off < 0 else min(3.0, 0.5 + (off - 0.15) * 3)
 
-    reps = None
     if kind in ("footing", "longue"):
         if z:
             if easy_share < 0.9:
@@ -202,8 +247,7 @@ def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=N
                 flags.append("decouplage")
             else:
                 findings.append(f"Découplage cardiaque de {f1(dec_pct)} % : endurance solide sur cette durée.")
-    elif kind in ("seuil", "vma", "specifique", "longue_specifique", "course") and course and df is not None:
-        reps = evaluate_steps(course, df, laps or [], a.threshold_pace)
+    elif quality:
         n, found, on = reps["n_planned"], reps["n_found"], reps["n_on_target"]
         if n:
             score = reps["score"]
@@ -233,7 +277,7 @@ def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=N
             if reps["pace_sd"] is not None and reps["pace_sd"] <= 3 and on == n:
                 findings.append(f"Très régulier : écart-type de {f1(reps['pace_sd'])} s/km entre les répétitions.")
     elif kind == "qualite_libre":
-        segs = hard_segments(metrics, a)
+        segs = main_work(metrics, a)
         paces = [sg["avg_pace"] for sg in segs]
         if paces:
             n, total_m = len(segs), sum(sg.get("distance_m") or 0 for sg in segs)
@@ -263,7 +307,8 @@ def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=N
                         "vérifie le capteur ou corrige ta FC max dans les réglages.")
 
     if not course:
-        flags.append("hors_plan")
+        if "autre_seance" not in flags:
+            flags.append("hors_plan")
         score = None  # a mark only means "how well the plan was followed": nothing to compare without a plan
     elif score is not None:
         score = round(max(0.0, min(10.0, score)), 1)

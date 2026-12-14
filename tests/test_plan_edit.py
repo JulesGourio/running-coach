@@ -10,7 +10,7 @@ from coach.db import DB
 from coach.metrics.zones import Athlete
 
 A = Athlete(hr_max=200, hr_rest=56, lthr=190, threshold_pace=262)
-P = pe.default_paces(A, vma=15.3 / 3.6, goal_a=2400, goal_b=2490)
+P = pe.default_paces(A, vma=15.3 / 3.6, goal_s=2400)
 
 
 @pytest.mark.parametrize("template,params", [
@@ -30,9 +30,9 @@ def test_templates_build_valid_coros_courses(template, params):
 
 
 def test_default_paces_follow_zones_vma_and_goals():
-    assert P["easy"] == (300, 335)
+    assert P["easy"] == (325, 370)  # 64 to 72 % of the VMA, as in the plans the app writes
     assert P["seuil"] == (255, 265)
-    assert P["allure"] == (240, 250)
+    assert P["allure"] == (240, 246)
     assert 216 <= P["vma_short"][0] <= P["vma_short"][1] <= 230
 
 

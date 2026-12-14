@@ -43,7 +43,8 @@ expose les analyses calculées à partir des fichiers FIT : `profil`, `resume`, 
 
 Le type de chaque séance vient de ce qui a été couru (tours de la montre sinon flux GPS), pas du plan ;
 la note sur 10 n'existe que pour une séance prévue (respect du plan). VMA d'entraînement : un test de terrain
-(6 min, effort chronométré) prime, sinon la relation FC-vitesse, jamais sous les allures courues. Une VMA de
+(6 min, effort chronométré) prime, sinon les vitesses réellement tenues (deux meilleures séances de 16 semaines, sans filtre de FC), sinon
+la relation FC-vitesse. Un objectif n'a qu'un temps visé, facultatif : c'est l'app qui dit ce qui est réaliste. Une VMA de
 test progressif (VAMEVAL) n'est jamais utilisée pour les allures : elle surestime souvent ce qui se tient en
 fractionné.
 
@@ -59,9 +60,10 @@ Pour un bilan de semaine, croise `resume`, `charge` et `plan`.
 
 Un plan vit dans l'app (« suivi dans l'app ») ou sur COROS. Un plan COROS se modifie de deux façons :
 - par Claude, avec le connecteur COROS (`updateTrainingPlan`), quand l'athlète le demande dans la conversation ;
-- par l'athlète dans l'écran Plan de l'app (`coach/plan_edit.py`) : modifier, alléger, décaler les allures,
-  échanger deux jours, suggestions selon la forme et la charge. Chaque modification est mise en attente,
-  affichée avant/après, puis envoyée sur COROS après confirmation ; l'historique est dans la table
+- par l'athlète dans l'écran Plan de l'app (`coach/plan_ops.py`, `coach/plan_edit.py`) : déplacer ou échanger, ajouter,
+  retirer, remplacer, alléger une séance, changer ses jours de course, adapter le plan à un autre temps visé, suggestions.
+  Un plan COROS met les changements en attente, affichés avant/après, puis envoyés après confirmation ; un plan suivi dans
+  l'app change tout de suite et s'annule (`plan_ops.keep`, `undo`). L'historique est dans la table
   `plan_changes` (outil `modifications_plan`). Consulte-le avant de proposer un changement, pour ne pas
   défaire ce qui vient d'être réglé.
 Dans les deux cas : jamais les jours passés ou réalisés, allures entre 120 et 1499 s/km.
@@ -75,8 +77,12 @@ Dans les deux cas : jamais les jours passés ou réalisés, allures entre 120 et
 - `coach/screens.py` rassemble les données d'un écran, les calculs restent dans `coach/metrics/` et `coach/service.py`.
 - Interface dans `web/` : HTML, CSS et modules JavaScript sans compilation ni dépendance. Tout texte affiché passe par
   `html` (`web/js/ui.js`), qui l'échappe. Aucun script ni police d'un autre site (CSP stricte dans `coach/api.py`).
+- Cinq onglets (Aujourd'hui, Plan, Objectif, Séances, Progrès) pour trois questions : que faire aujourd'hui, est-ce que je suis mon plan,
+  est-ce que je me rapproche de mon objectif. Une carte = une réponse ; le reste va dans « Analyses détaillées » ou dans un panneau.
+  Le temps visé (`views/aim.js`) et l'édition d'une séance (`views/editor.js`) sont écrits une fois, pour le plan en cours comme pour un brouillon.
+- Un texte d'action dit ce qui vient de se passer ; une modification de plan se fait avec `kept` (`views/editor.js`), qui propose d'annuler.
 - Graphiques (`web/js/charts.js`) : un seul axe vertical, un tableau des données, couleurs fixes par famille de séance.
-- Vérifier un écran : données de démo (voir README), en clair, en sombre, sur mobile et pour un athlète sans données.
+- Vérifier un écran : chaque bouton et formulaire avec de vrais clics (pas seulement l'API), données de démo (voir README), en clair, en sombre, sur mobile et pour un athlète sans données.
 
 Code : les réponses COROS du serveur officiel sont du texte, lu par `coach/sources/parsers.py`.
 Si COROS change son format, adapte ces fonctions et `tests/test_parsers.py`. Lance `uv run pytest`

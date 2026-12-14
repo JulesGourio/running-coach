@@ -66,7 +66,7 @@ function render(el, o) {
   if (o.max === undefined) hi += pad;
   if (o.min === undefined && !(hasBars && lo === 0)) lo -= pad;
   const ticks = niceTicks(lo, hi, H < 150 ? 2 : 4, o.steps);
-  const lab = ticks.map(yfmt), L = o.bare ? 4 : Math.max(...lab.map(t => t.length)) * 6.4 + 10, R = o.right ?? 8, T = 12, B = o.noX ? 8 : 24;
+  const lab = ticks.map(yfmt), L = o.left || (o.bare ? 4 : Math.max(...lab.map(t => t.length)) * 6.4 + 10), R = o.right ?? 8, T = 12, B = o.noX ? 8 : 24;
   const pw = W - L - R, ph = H - T - B;
   const Y = v => o.invert ? T + (v - lo) / (hi - lo) * ph : T + (hi - v) / (hi - lo) * ph;
   // categories (bars) sit in bands, the rest goes edge to edge on a true scale
@@ -170,13 +170,6 @@ function render(el, o) {
   };
 }
 function nearest(xs, v) { let b = 0; for (let i = 1; i < xs.length; i++) if (Math.abs(xs[i] - v) < Math.abs(xs[b] - v)) b = i; return b; }
-
-export function spark(y, color = "var(--c1)", w = 96, h = 30) {
-  const v = y.filter(fin);
-  if (v.length < 2) return "";
-  const lo = Math.min(...v), hi = Math.max(...v), X = i => 3 + i / (y.length - 1) * (w - 8), Y = t => 4 + (hi - t) / (hi - lo || 1) * (h - 8);
-  return raw(`<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="${path(y.map((t, i) => fin(t) ? [X(i), Y(t)] : null))}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${X(y.length - 1)}" cy="${Y(y.at(-1))}" r="3" fill="${color}"/></svg>`);
-}
 
 // Half-circle gauge for a score out of 100.
 export function gauge(v, color, size = 132) {

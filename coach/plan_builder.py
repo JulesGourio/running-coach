@@ -179,19 +179,33 @@ def _week(p: Params, ptype: int, k: int, vol: float, easy: tuple[int, int], goal
     fam = family(p.distance_m)
     race_name = p.goal if p.is_race else None
     # the long run carries pace from the third quality slot on, so the sessions themselves are two at most
-    keys = _quality_week(ptype, k, p)[: min(2, p.quality, len(run_days) - 1)]
+    both, n = _quality_week(ptype, k, p), min(2, p.quality, len(run_days) - 1)
+    one = n == 1 and p.program == "course"  # a single hard session a week: speed and threshold take turns
+    keys = [both[k % 2]] if one else both[:n]
+    # half marathon and beyond: from the middle of the plan, every other long run holds race pace, and takes the place of
+    # a hard session when there are two
+    paced = p.is_race and p.program == "course" and p.distance_m > 15000 and n > 0 and p.quality < 3 and (
+        ptype == 3 and k % 2 == (0 if one else 1) or ptype == 4 and k % 2 == 1)
+    if paced:
+        keys = ["seuil-2k"] if ptype == 4 else keys[:1]
     out: dict[int, dict] = {}
     for key, d in zip(keys, _quality_days([d for d in run_days if d != long_d], long_d, len(keys))):
         w = wk.fit_to_volume(wk.by_key(key), vol, p.vma, p.threshold_pace, goal_pace)
         out[d] = wk.build(w, p.vma, p.threshold_pace, goal_pace, easy, race=race_name)
     quality_km = sum(pe.course_km(c) for c in out.values())
     share = {2: 0.55, 3: 0.42, 4: 0.35}.get(len(run_days), 0.30)
+    if p.is_race and p.distance_m > 15000:
+        share += 0.05
+    if len(out) > 1 and quality_km + vol * share + 5 * (len(run_days) - 1 - len(out)) > vol * 1.1:
+        # the volume is still too small for two hard sessions: one a week, speed and threshold in turn
+        out = dict([sorted(out.items())[(k + (ptype == 3)) % 2]])
+        quality_km = sum(pe.course_km(c) for c in out.values())
     cap = min(LONG_MAX[fam] if p.is_race else 24, LONG_MAX_S / (sum(easy) / 2))
     long_km = float(max(4, round(min(cap, vol * share))))
-    if ptype in (3, 4) and p.quality >= 3 and p.program in ("course", "vma"):
+    if paced or ptype in (3, 4) and p.quality >= 3 and p.program in ("course", "vma"):
         pace = ((round(goal_pace) - 2, round(goal_pace) + 6) if p.is_race and p.distance_m > 15000
                 else (round(p.threshold_pace) - 3, round(p.threshold_pace) + 7))
-        out[long_d] = pe.build("longue_allure", {"km": long_km, "fast_km": max(1, round(min(8.0, long_km * 0.3))), "pace": pace, "easy": easy})
+        out[long_d] = pe.build("longue_allure", {"km": long_km, "fast_km": max(1, round(min(8.0, long_km * 0.3) if ptype == 3 else min(12.0, long_km * 0.4))), "pace": pace, "easy": easy})
     else:
         out[long_d] = pe.build("longue", {"km": long_km, "easy": easy})
         if p.program == "trail":
@@ -200,8 +214,9 @@ def _week(p: Params, ptype: int, k: int, vol: float, easy: tuple[int, int], goal
     easy_days = [d for d in run_days if d not in out]
     left = max(0.0, vol - quality_km - long_km)
     for i, d in enumerate(easy_days):
-        km = max(3.0, round(left / len(easy_days) * 2) / 2)
-        out[d] = pe.build("footing_acc" if d == long_d - 1 or i == len(easy_days) - 1 else "footing", {"km": km, "easy": easy})
+        fast = d == long_d - 1 or i == len(easy_days) - 1  # the accelerations add a good kilometre
+        km = max((4.0 if fast else 5.0) if vol >= 25 else 3.0, round((left / len(easy_days) - 1.4 * fast) * 2) / 2)
+        out[d] = pe.build("footing_acc" if fast else "footing", {"km": km, "easy": easy})
     return out
 
 
@@ -251,6 +266,10 @@ def build(p: Params) -> dict:
             for d, c in week.items():
                 days[(start + timedelta(weeks=wi, days=d)).isoformat()] = [c]
         w0 += n
+    # what the sessions add up to, race excluded
+    real = [round(sum(pe.course_km(c) for d, cs in days.items() for c in cs
+                      if 0 <= (date.fromisoformat(d) - start).days - 7 * i < 7 and not c["courseName"].startswith("COURSE")))
+            for i in range(p.weeks)]
     if p.is_race:
         climb = f" ({p.ascent_m:.0f} m de D+)" if p.ascent_m else ""
         overview = (f"{p.weeks} semaines vers {p.goal}{climb}, le {p.race_date.strftime('%d/%m/%Y')}, objectif {hms(p.race_time)}. ")
@@ -260,13 +279,13 @@ def build(p: Params) -> dict:
         overview += (f"{len(p.run_days)} séances par semaine, de 1 min de course pour 2 min de marche à 30 min sans s'arrêter. "
                      "Recommence la même semaine si elle a été difficile, et arrête-toi en cas de douleur.")
     else:
-        load = f"de {p.start_km:.0f} à {p.peak_km:.0f} km" if p.program != "maintien" else f"environ {p.start_km:.0f} km"
-        overview += (f"{len(p.run_days)} sorties par semaine dont {min(p.quality, len(p.run_days))} de qualité, {load} par semaine, "
+        load = f"de {real[0]} à {max(real)} km" if p.program != "maintien" else f"environ {p.start_km:.0f} km"
+        q = min(p.quality, len(p.run_days))
+        quality = f"dont {['', 'une', 'une ou deux', 'une à trois'][q]} de qualité" if q else "surtout en endurance"
+        overview += (f"{len(p.run_days)} sorties par semaine, {quality}, {load} par semaine, "
                      "semaine plus légère toutes les 4 semaines" + (", affûtage sur les 2 dernières." if p.is_race else "."))
     return {"start": start.isoformat(), "weeks": p.weeks, "phases": ph, "days": days, "overview": overview,
-            "volumes": [round(sum(pe.course_km(c) for d, cs in days.items() for c in cs
-                                  if 0 <= (date.fromisoformat(d) - start).days - 7 * i < 7 and not c["courseName"].startswith("COURSE")))
-                        for i in range(p.weeks)]}  # training only, race excluded
+            "volumes": real}
 
 
 # ---- drafts stored locally --------------------------------------------------------------------------------
@@ -313,6 +332,7 @@ def activate_local(db: DB, draft_id: str) -> None:
                                     "end": (start + timedelta(weeks=plan["weeks"], days=-1)).isoformat(), "weeks": plan["weeks"]}))
     db.set_meta("phases", json.dumps(plan["phases"]))
     db.set_meta("plan_pending", "{}")
+    db.set_meta("plan_undo", "[]")
     _set_status(db, draft_id, "suivi dans l'app")
 
 
@@ -324,6 +344,7 @@ def leave_local(db: DB) -> None:
     db.clear_plan_days(date.today().isoformat())
     db.set_meta("plan", "null")
     db.set_meta("plan_pending", "{}")
+    db.set_meta("plan_undo", "[]")
     _set_status(db, plan["id"], "brouillon")
 
 
@@ -356,7 +377,7 @@ def to_coros(draft: dict) -> dict:
 
 
 async def create_in_coros(s, db: DB, draft_id: str, client=None) -> str:
-    from coach.sources.coros_mcp import CorosMCP
+    from coach.sources import coros
     d = next(x for x in drafts(db) if x["id"] == draft_id)
     today = date.today()
     start = date.fromisoformat(d["plan"]["start"])
@@ -370,7 +391,7 @@ async def create_in_coros(s, db: DB, draft_id: str, client=None) -> str:
     async def run(c):
         await c.call("queryTrainingPlanLibrary", {"statusList": [0, 1]})
         return await c.call("createTrainingPlan", args)
-    msg = await run(client) if client is not None else await _with(CorosMCP(s), run)
+    msg = await run(client) if client is not None else await _with(coros.client(s), run)
     _set_status(db, draft_id, "créé dans COROS")
     return "\n".join(ln for ln in msg.splitlines() if "Plan ID" not in ln)
 

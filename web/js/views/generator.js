@@ -1,84 +1,122 @@
+// A new plan, in one page: what for, in what time, on which days. The calendar on the right follows each choice.
 import { api, run } from "../api.js";
 import { job, refreshState } from "../app.js";
-import { plot } from "../charts.js";
 import * as f from "../format.js";
-import { $, $$, card, confirmBox, dialog, famColor, html, on, tabs, tiles, toast, top } from "../ui.js";
-import { session } from "./today.js";
-import { TABS, templateForm } from "./plan.js";
+import { $, card, confirmBox, dragDays, html, on, tabs, toast, top } from "../ui.js";
+import { aimBox } from "./aim.js";
+import { editor, later, move } from "./editor.js";
+import { cell, road, TABS } from "./plan.js";
 
-const HELP = { course: "Du 1500 m au marathon et au-delà, avec un affûtage avant le jour J.", trail: "Côtes, sorties longues vallonnées et renforcement selon le dénivelé.", foncier: "Surtout de l'endurance, pour construire une base solide.", vma: "Deux séances rapides par semaine sur fond de footings.", maintien: "Un volume stable, sans pression.", reprise: "Alternance marche et course, puis footings de plus en plus longs." };
-const TEMPLATES = { footing: "Footing", footing_acc: "Footing + accélérations", vma: "VMA", seuil: "Seuil", allure: "Allure objectif", longue: "Sortie longue", longue_allure: "Longue avec allure", repos: "Repos" };
+const PROGRAMS = { course: "Une course", trail: "Un trail", foncier: "Mon endurance", vma: "Ma vitesse", maintien: "Garder la forme", reprise: "Reprendre" };
+const HELP = { foncier: "Surtout des footings et une sortie longue, pour une base solide.", vma: "Deux séances rapides par semaine sur fond de footings.", maintien: "Un volume stable, sans pression.", reprise: "Alternance marche et course, puis footings de plus en plus longs." };
 const DIST = [[5000, "5 km"], [10000, "10 km"], [21097, "Semi"], [42195, "Marathon"]];
 
-const weeksGrid = (v, edit) => html`<div class="pwkw"><div class="pwk"><div class="h"></div>${f.DAYS.map(d => html`<div class="h">${d}</div>`)}<div class="h">km</div>${v.weeks.map((w, i) => html`<div class="n">S${i + 1}<br><span class="muted">${(w.phase || "").split(" ")[0].replace("Développement", "Dévelop.")}</span></div>${w.days.map(d => { const c = d.courses[0]; return html`<${edit ? "button" : "div"} ${edit ? html`type="button" data-day="${d.date}"` : ""} class="${c ? "" : "e"}" title="${f.dayw(d.date)}${c ? " : " + c.text : ""}">${c ? html`<i style="background:${famColor(c.kind)}"></i>${c.name.replace("accélérations", "accél.")}` : ""}</${edit ? "button" : "div"}>`; })}<div class="n">${f.num(w.km)}</div>`)}</div></div>`;
+const shape = v => v.weeks.map((w, i) => ({ ...w, no: i + 1, end: f.addDays(w.start, 6), planned_km: w.days.flatMap(d => d.courses).filter(c => !c.race).reduce((s, c) => s + c.km, 0), days: w.days.map(d => ({ date: d.date, planned: d.courses, done: [], status: "", editable: true })) }));
+const calendar = (v, edit) => { const ws = shape(v); return html`${road(ws, -1)}<div class="weeks mini"><div class="week dayrow" aria-hidden="true"><span></span>${f.DAYS.map(x => html`<span>${x}</span>`)}</div>${ws.map(w => html`<section class="week" data-week="${w.start}"><div class="wh"><b>S${w.no}</b><span>${f.dm(w.start)}</span><em>${f.km(w.planned_km, 0)}</em></div>${w.days.map(x => cell(x, { edit, mini: true }))}</section>`)}</div>`; };
 
-async function openDraft(id, coros, done) {
-  const v = await api("drafts/" + id);
-  dialog(v.name, html`<p class="lead">${v.overview}</p>${weeksGrid(v, true)}<p class="note">Touche un jour pour changer sa séance.</p><footer><button class="btn dan" id="del">Supprimer</button>${coros ? html`<button class="btn" id="coros">Créer dans COROS</button>` : ""}<button class="btn pri" id="app">Suivre dans l'app</button></footer>`, (box, close) => {
-    document.getElementById("dialog").style.width = "min(1080px,calc(100vw - 24px))";
-    document.getElementById("dialog").addEventListener("close", e => { e.target.style.width = ""; }, { once: true });
-    $("#app", box).onclick = e => run(e.target, async () => { await api(`drafts/${id}/start`, { body: { where: "app" } }); close(); await refreshState(); toast("Plan en place. Bon entraînement !"); location.hash = "#/plan"; });
-    const c = $("#coros", box);
-    if (c) c.onclick = async () => { close(); if (await confirmBox("Créer ce plan dans COROS ?", "Un nouveau plan sera ajouté à ton compte COROS. Cette création ne se fait qu'une fois : ensuite, tu modifies le plan depuis l'app.", "Créer le plan")) job(() => api(`drafts/${id}/start`, { body: { where: "coros" } }), "Plan créé dans COROS."); };
-    $("#del", box).onclick = async () => { close(); if (await confirmBox("Supprimer ce brouillon ?", v.name, "Supprimer")) { await api("drafts/" + id, { method: "DELETE" }); done(); } };
-    $$("[data-day]", box).forEach(b => { b.onclick = () => dayBox(id, b.dataset.day, v, () => openDraft(id, coros, done)); });
-  });
-}
-function dayBox(id, day, v, back) {
-  const c = v.weeks.flatMap(w => w.days).find(d => d.date === day).courses;
-  dialog(f.DAYS_LONG[f.wday(day)] + " " + f.day(day), html`${c.map(session)}<div id="form" class="stack"></div><footer><button class="btn" id="no">Retour</button><button class="btn pri" id="ok">Remplacer</button></footer>`, box => {
-    const read = templateForm($("#form", box), TEMPLATES, () => {});
-    $("#no", box).onclick = back;
-    $("#ok", box).onclick = e => run(e.target, async () => { await api(`drafts/${id}/days/${day}`, { method: "PUT", body: { op: read() } }); await back(); });
-  });
+// A saved draft, as the panel of a session sees it.
+function draftSource(id, v) {
+  const all = v.weeks.flatMap(w => w.days), race = d => d.courses.some(c => c.race);
+  return {
+    kept: (r, text, done) => { toast(text); return done(); }, send: (day, op, keep) => api(`drafts/${id}/days/${day}`, { method: "PUT", body: { op, keep } }),
+    load: async day => ({ courses: all.find(d => d.date === day).courses, templates: v.templates, swaps: all.filter(d => d.date !== day && !race(d) && Math.abs(f.D(d.date) - f.D(day)) <= 7.5 * 864e5).map(d => ({ date: d.date, free: !d.courses.length, what: d.courses.map(c => c.name).join(" + ") })) }),
+  };
 }
 
 export default async function (el, { state, put }) {
-  const g = await api("generator"), drafts = (await api("plan")).drafts;
-  let prog = g.program, days = [...g.run_days];
-  const race = () => prog === "course" || prog === "trail";
-  el.innerHTML = html`${top("Plan", "", tabs(TABS, "plan/nouveau"))}<div class="grid free">
-    <form class="card s5" id="q"><div class="ch"><h2>Que veux-tu faire ?</h2></div><div class="chips" id="progs"></div><p class="note" id="help"></p><div class="f two" id="race"></div><div class="f two" id="rest"></div>
-      <div class="fl">Jours disponibles<div class="chips" id="days"></div></div><label class="fl">Nom du plan (facultatif)<input name="name" maxlength="80"></label></form>
-    <div class="stack s7"><section class="card"><div class="ch"><h2>Aperçu</h2><button class="btn pri" data-act="save" disabled>Enregistrer le brouillon</button></div><div id="view"><p class="note">Calcul en cours…</p></div></section>
-      ${drafts.length ? card("Mes brouillons", "", html`<div class="list">${drafts.map(x => html`<button type="button" class="row" style="grid-template-columns:1fr auto" data-act="open" data-id="${x.id}"><span class="nm"><b>${x.name}</b><span>${x.program} · ${x.weeks} semaines, du ${f.day(x.start)} au ${f.day(x.end)}</span></span><span class="pill">${x.status}</span></button>`)}</div>`) : ""}</div></div>`;
-  const form = $("#q", el);
+  const [g, pl] = await Promise.all([api("generator"), api("plan")]), drafts = pl.drafts, running = pl.plan && !pl.plan.over;
+  let prog = g.program, days = [...g.run_days], meters = g.distance_m, other = !DIST.some(([m]) => Math.abs(m - meters) < 150), aim = g.goal_time || null, aimOk = true, draft = null;
+  const race = () => prog === "course" || prog === "trail", touched = new Set();
+  el.innerHTML = html`${top("Nouveau plan", "", tabs(TABS, "plan/nouveau"))}<div class="maker"><div class="stack" id="left"></div><div class="stack" id="right"></div></div>`;
+  const left = $("#left", el), right = $("#right", el);
+  let form, t, n = 0;
+
+  const launch = async (where, b) => run(b, async () => {
+    if (running && !await confirmBox("Remplacer ton plan en cours ?", `${pl.plan.name} s'arrête et celui-ci prend sa place. Tes séances courues ne changent pas.`, "Remplacer")) return;
+    if (where === "coros" && !await confirmBox("Créer ce plan sur COROS ?", "Il s'ajoute à ton compte COROS et arrive sur ta montre. Tu pourras le modifier ici ensuite.", "Créer le plan")) return;
+    const id = draft?.id || (await api("drafts", { body: { params: params(), keep: true } })).id;
+    if (where === "coros") { await job(() => api(`drafts/${id}/start`, { body: { where } }), "Plan créé sur COROS."); location.hash = "#/plan"; return; }
+    await api(`drafts/${id}/start`, { body: { where } });
+    await refreshState(); toast("C'est parti. Bon entraînement !"); location.hash = "#/plan";
+  });
+  const head = (v, title) => html`<section class="card"><div class="ch"><h2 style="font-size:19px;letter-spacing:-.02em">${title}</h2><div class="acts">${state.coros ? html`<button class="btn" data-act="coros">Sur ma montre COROS</button>` : ""}<button class="btn pri" data-act="start">Commencer ce plan</button></div></div><p class="lead">${v.overview}</p></section>`;
+
   const params = () => {
-    const v = k => form[k]?.value ?? "", time = f.secs(v("time"));
-    if (time !== null && time !== time) throw new Error("Écris le temps visé comme 45:00 ou 1:42:00.");
-    return { program: prog, date: v("date"), weeks: +v("weeks"), distance_m: race() ? +v("km") * 1000 : g.distance_m, ascent_m: prog === "trail" ? +v("ascent") : 0, goal: v("goal"), goal_time: time, run_days: days, long_day: +v("long"), quality: +v("quality"), start_km: +v("start"), peak_km: +v("peak") || null, vma_kmh: +v("vma") || null, name: v("name") };
+    const q = k => form[k]?.value ?? "";
+    if (race() && !aimOk) throw new Error(f.AIM_HELP);
+    return { program: prog, date: q("date"), weeks: +q("weeks"), distance_m: race() ? meters : g.distance_m, ascent_m: prog === "trail" ? +q("ascent") : 0, goal: q("goal"), goal_time: race() ? aim : null, run_days: days, long_day: +q("long"), quality: +q("quality"), start_km: +q("start"), peak_km: +q("peak") || null, vma_kmh: +q("vma") || null, name: q("name") };
   };
-  let t, n = 0;
   const look = () => { clearTimeout(t); t = setTimeout(async () => {
-    const k = ++n, box = $("#view", el), save = $("[data-act=save]", el);
-    save.disabled = true;
+    const k = ++n;
     try {
       const v = await api("drafts", { body: { params: params() } });
-      if (k !== n) return;
-      box.innerHTML = html`<p class="lead" style="margin-bottom:12px">${v.overview}</p>${tiles([["Début", f.day(v.start)], ["Semaines", v.weeks.length], ["Total", f.km(v.weeks.reduce((s, w) => s + w.km, 0), 0)], ["Semaine la plus longue", f.km(Math.max(...v.weeks.map(w => w.km)), 0)]], 4)}<div id="vc" style="margin:14px 0"></div>${weeksGrid(v)}`;
-      plot($("#vc", el), { x: v.weeks.map((_, i) => "S" + (i + 1)), xfmt: x => x, height: 150, yfmt: q => f.num(q), table: false, series: [{ name: "Kilomètres", type: "bar", color: "var(--c1)", y: v.weeks.map(w => w.km), fmt: q => f.km(q, 0) }], tip: i => v.weeks[i].phase });
-      save.disabled = false;
-    } catch (e) { if (k === n) box.innerHTML = html`<p class="err">${e.message}</p>`; }
+      if (k !== n || draft) return;
+      right.innerHTML = html`${head(v, v.name)}<section class="card"><div class="ch"><h2>Semaine par semaine</h2><button class="btn sm" data-act="edit">Changer des séances</button></div>${calendar(v, false)}</section>`;
+    } catch (e) { if (k === n && !draft) right.innerHTML = html`<section class="card"><p class="err">${e.message}</p></section>`; }
   }, 350); };
-  const fields = () => {
-    const w = race(), old = k => form[k]?.value;
-    $("#progs", el).innerHTML = html`${Object.entries(g.programs).map(([k, l]) => html`<button type="button" class="chip" data-act="prog" data-v="${k}" aria-pressed="${String(k === prog)}">${l}</button>`)}`;
-    $("#help", el).textContent = HELP[prog] || "";
-    const km = old("km") ?? g.distance_m / 1000;
-    $("#race", el).innerHTML = html`${w ? html`<label class="w">Nom de la course<input name="goal" value="${old("goal") ?? g.goal}" maxlength="60"></label><label>Distance (km)<input name="km" type="number" min="0.4" max="400" step="any" value="${km}" list="dist"><datalist id="dist">${DIST.map(([m, l]) => html`<option value="${m / 1000}">${l}</option>`)}</datalist></label>${prog === "trail" ? html`<label>Dénivelé + (m)<input name="ascent" type="number" min="0" max="30000" step="50" value="${old("ascent") ?? (g.ascent_m || 800)}"></label>` : ""}<label>Temps visé<input name="time" placeholder="1:42:00" value="${old("time") ?? (g.goal_time ? f.dur(g.goal_time) : "")}"><small>Vide : ton niveau actuel.</small></label>` : ""}
-      <label>${w ? "Date de la course" : "Date de fin"}<input name="date" type="date" value="${old("date") ?? g.date}" min="${f.addDays(f.today(), 14)}"></label><label>Semaines<input name="weeks" type="number" min="3" max="30" value="${old("weeks") ?? g.weeks}"></label>`;
-    const grow = !["maintien", "reprise"].includes(prog);
-    $("#rest", el).innerHTML = html`<label>Volume de départ (km/sem.)<input name="start" type="number" min="5" max="200" value="${old("start") ?? g.start_km}"><small>${g.usual_km ? `Tu cours environ ${f.num(g.usual_km)} km par semaine.` : ""}</small></label>${grow ? html`<label>Volume maximal (km/sem.)<input name="peak" type="number" min="5" max="250" value="${old("peak") ?? g.peak_km}"></label>` : ""}<label>Séances de qualité par semaine<select name="quality">${[0, 1, 2, 3].map(q => html`<option ${q === +(old("quality") ?? g.quality) ? html`selected` : ""}>${q}</option>`)}</select></label><label>Sortie longue le<select name="long">${g.weekdays.map((d, i) => html`<option value="${i}" ${i === +(old("long") ?? g.long_day) ? html`selected` : ""}>${d}</option>`)}</select></label><label>VMA (km/h)<input name="vma" type="number" min="6" max="26" step="0.1" value="${old("vma") ?? g.vma_kmh}"></label>`;
-    $("#days", el).innerHTML = html`${g.weekdays.map((d, i) => html`<button type="button" class="chip" data-act="day" data-v="${i}" aria-pressed="${String(days.includes(i))}">${d.slice(0, 3)}</button>`)}`;
+  // with more days, the plan can carry more; what the athlete typed is kept
+  const refit = () => {
+    const weeks = +form.weeks.value || g.weeks, start = +form.start.value || g.start_km;
+    if (!touched.has("peak") && form.peak) form.peak.value = Math.round(Math.min(start * Math.min(1.7, 1 + 0.045 * weeks), Math.max(start * 1.2, 14 * days.length)));
+    if (!touched.has("quality")) form.quality.value = days.length >= 4 ? 2 : 1;
+    form.long.innerHTML = html`${days.map(i => html`<option value="${i}">${f.DAYS_LONG[i]}</option>`)}`;
+    form.long.value = days.includes(long) ? long : days.at(-1) ?? "";
   };
-  fields();
-  form.oninput = look;
-  form.onsubmit = e => e.preventDefault();
-  const reload = async () => { (await import("../app.js")).show(); };
+  let long = g.long_day, en = 0;
+  // the time, with what the app thinks of it for that distance and that day
+  const time = later(async () => {
+    const box = $("#aim", left), k = ++en;
+    if (!box || !race()) return;
+    const asc = prog === "trail" ? +form.ascent?.value || 0 : 0, r = await api(`estimate?distance_m=${meters}&ascent_m=${asc}${form.date.value ? "&day=" + form.date.value : ""}`).catch(() => ({}));
+    if (k !== en) return;
+    aimBox(box, { ...r, meters: meters, value: aimOk ? aim : null }, (v, ok) => { const moved = v !== aim || ok !== aimOk; aim = ok ? v : aim; aimOk = ok; if (moved) look(); });
+  }, 250);
+  const fields = () => {
+    const old = k => form?.[k]?.value, w = race(), grow = !["maintien", "reprise"].includes(prog), keep = { date: old("date") ?? g.date, weeks: old("weeks") ?? g.weeks, start: old("start") ?? g.start_km, peak: old("peak") ?? g.peak_km, quality: old("quality") ?? g.quality, vma: old("vma") ?? g.vma_kmh, goal: old("goal") ?? g.goal, ascent: old("ascent") ?? (g.ascent_m || 800), name: old("name") ?? "" };
+    left.innerHTML = html`<form class="card" id="q">
+      <div class="step"><h3>Ce que tu prépares</h3><div class="chips">${Object.keys(g.programs).map(k => html`<button type="button" class="chip" data-act="prog" data-v="${k}" aria-pressed="${String(k === prog)}">${PROGRAMS[k] || g.programs[k]}</button>`)}</div>${HELP[prog] ? html`<p class="note">${HELP[prog]}</p>` : ""}
+        ${w ? html`<div class="chips">${DIST.map(([m, l]) => html`<button type="button" class="chip" data-act="dist" data-v="${m}" aria-pressed="${String(!other && Math.abs(m - meters) < 150)}">${l}</button>`)}<button type="button" class="chip" data-act="dist" data-v="" aria-pressed="${String(other)}">Autre</button></div>` : ""}
+        <div class="f two">${w && other ? html`<label>Distance (km)<input name="km" type="number" min="0.4" max="400" step="any" value="${meters / 1000}"></label>` : ""}${prog === "trail" ? html`<label>Dénivelé + (m)<input name="ascent" type="number" min="0" max="30000" step="50" value="${keep.ascent}"></label>` : ""}<label>${w ? "Date de la course" : "Jusqu'au"}<input name="date" type="date" value="${keep.date}" min="${f.addDays(f.today(), 14)}"></label>${w ? html`<label>Nom<input name="goal" value="${keep.goal}" maxlength="60"></label>` : ""}</div></div>
+      ${w ? html`<div class="step"><h3>Ton temps visé</h3><div id="aim"></div></div>` : ""}
+      <div class="step"><h3>Tes jours de course</h3><div class="chips">${f.DAYS_LONG.map((d, i) => html`<button type="button" class="chip" data-act="day" data-v="${i}" aria-pressed="${String(days.includes(i))}">${d.slice(0, 3)}</button>`)}</div><label class="fl">Sortie longue le<select name="long"></select></label></div>
+      <div class="step"><h3>Ton volume</h3><p class="note">${g.usual_km ? `Tu cours environ ${f.num(g.usual_km)} km par semaine en ce moment.` : "Pars de ce que tu cours vraiment en ce moment."}</p><div class="f two"><label>Au départ (km/sem.)<input name="start" type="number" min="5" max="200" value="${keep.start}"></label>${grow ? html`<label>Au plus fort (km/sem.)<input name="peak" type="number" min="5" max="250" value="${keep.peak}"></label>` : ""}</div></div>
+      <details class="step" ${touched.has("weeks") || touched.has("vma") ? html`open` : ""}><summary><b>Réglages avancés</b></summary><div class="f two" style="margin-top:12px"><label>Semaines<input name="weeks" type="number" min="3" max="30" value="${keep.weeks}"></label><label>Séances rapides par semaine<select name="quality">${[0, 1, 2, 3].map(x => html`<option ${x === +keep.quality ? html`selected` : ""}>${x}</option>`)}</select></label><label>VMA (km/h)<input name="vma" type="number" min="6" max="26" step="0.1" value="${keep.vma}"></label><label>Nom du plan<input name="name" maxlength="80" value="${keep.name}"></label></div></details></form>
+      ${drafts.length ? card("Plans enregistrés", "", html`<div class="list">${drafts.map(x => html`<button type="button" class="row" style="grid-template-columns:1fr auto" data-act="draft" data-id="${x.id}"><span class="nm"><b>${x.name}</b><span>${f.plural(x.weeks, "semaine")}, du ${f.day(x.start)} au ${f.day(x.end)}</span></span>${x.status === "brouillon" ? "" : html`<span class="pill">${x.status}</span>`}</button>`)}</div>`) : ""}`;
+    form = $("#q", left);
+    form.onsubmit = e => e.preventDefault();
+    form.oninput = e => {
+      const k = e.target.name;
+      if (!k || k === "aim" || e.target.type === "range") return;
+      touched.add(k);
+      if (k === "km") { meters = +e.target.value * 1000; aim = null; }
+      if (k === "long") long = +e.target.value;
+      if (k === "date" && !touched.has("weeks") && e.target.value) form.weeks.value = Math.max(3, Math.min(race() ? 16 : 12, Math.round((f.D(f.monday(e.target.value)) - f.D(f.monday(f.today()))) / 6048e5) + 1));
+      if (["weeks", "start", "date"].includes(k)) refit();
+      if (["km", "date", "ascent"].includes(k)) time();
+      look();
+    };
+    refit(); time();
+  };
+
+  const openDraft = async id => {
+    const v = await api("drafts/" + id);
+    draft = { id, v };
+    left.innerHTML = html`<section class="card"><h2 style="font-size:17px">${v.name}</h2><p class="lead">Glisse une séance sur un autre jour, touche-la pour la changer, ou ajoute-en une sur un jour libre.</p><div class="list"><button class="btn" data-act="back">Revenir aux réglages</button></div><div><button class="btn dan" data-act="del">Supprimer ce plan</button></div></section>`;
+    right.innerHTML = html`${head(v, v.name)}<section class="card">${calendar(v, true)}</section>`;
+  };
+  const again = () => openDraft(draft.id);
   on(el, {
-    prog: q => { prog = q.v; fields(); look(); }, day: q => { const i = +q.v; days = days.includes(i) ? days.filter(x => x !== i) : [...days, i].sort(); fields(); look(); },
-    save: (q, b) => run(b, async () => { const r = await api("drafts", { body: { params: params(), keep: true } }); await reload(); await openDraft(r.id, state.coros, reload); }),
-    open: (q, b) => run(b, () => openDraft(q.id, state.coros, reload)),
+    prog: q => { prog = q.v; fields(); look(); },
+    dist: q => { other = !q.v; if (q.v && +q.v !== meters) { meters = +q.v; aim = Math.abs(meters - g.distance_m) < 150 ? g.goal_time || null : null; aimOk = true; } if (form.goal && DIST.some(([, l]) => l === form.goal.value || /^(Semi-marathon|Marathon|\d+ km)$/.test(form.goal.value))) form.goal.value = q.v ? (+q.v === 21097 ? "Semi-marathon" : DIST.find(([m]) => m === +q.v)[1]) : ""; fields(); look(); },
+    day: (q, b) => { const i = +q.v; days = days.includes(i) ? days.filter(x => x !== i) : [...days, i].sort(); b.setAttribute("aria-pressed", days.includes(i)); refit(); look(); },
+    start: (q, b) => launch("app", b), coros: (q, b) => launch("coros", b),
+    edit: (q, b) => run(b, async () => { const r = await api("drafts", { body: { params: params(), keep: true } }); await openDraft(r.id); scrollTo(0, 0); }),
+    draft: (q, b) => run(b, async () => { await openDraft(q.id); scrollTo(0, 0); }), back: () => { draft = null; fields(); look(); },
+    del: async () => { if (await confirmBox("Supprimer ce plan enregistré ?", draft.v.name, "Supprimer")) { await api("drafts/" + draft.id, { method: "DELETE" }); (await import("../app.js")).show(); } },
+    goto: q => $(`[data-week="${q.v}"]`, el)?.scrollIntoView({ behavior: "smooth", block: "center" }),
+    open: (q, b) => run(b, () => { const v = draft?.v, c = v?.weeks.flatMap(w => w.days).find(x => x.date === q.day)?.courses[+q.i]; if (!draft) return toast("Clique d'abord sur « Changer des séances »."); return editor(draftSource(draft.id, v), q.day, +q.i, again, { view: c, locked: c?.race }); }),
+    add: (q, b) => run(b, () => editor(draftSource(draft.id, draft.v), q.day, null, again)),
   });
-  put(); look();
+  dragDays(right, (day, i, to) => draft && move(draftSource(draft.id, draft.v), day, i, to, again));
+  fields(); put(); look();
 }

@@ -58,8 +58,7 @@ class Settings:
     goal_label: str | None = field(default_factory=lambda: os.getenv("GOAL_LABEL") or None)
     goal_date: str | None = field(default_factory=lambda: os.getenv("GOAL_DATE") or None)
     goal_distance_m: float | None = field(default_factory=lambda: _float("GOAL_DISTANCE_M"))
-    goal_a: float | None = field(default_factory=lambda: _pace("GOAL_TIME_A"))
-    goal_b: float | None = field(default_factory=lambda: _pace("GOAL_TIME_B"))
+    goal_time: float | None = field(default_factory=lambda: _pace("GOAL_TIME") or _pace("GOAL_TIME_A") or _pace("GOAL_TIME_B"))
 
     def use_region(self, region: str) -> None:
         self.coros_region = region
@@ -81,7 +80,7 @@ class Settings:
 
 # What .env says about the main athlete must never leak into another one.
 PERSONAL = ("coros_email", "coros_password", "hr_max", "hr_rest", "lthr", "threshold_pace", "sex", "goal_label", "goal_date",
-            "goal_distance_m", "goal_a", "goal_b")
+            "goal_distance_m", "goal_time")
 
 
 def get_settings(athlete: str | None = None) -> Settings:

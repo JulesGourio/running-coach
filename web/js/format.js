@@ -26,6 +26,7 @@ export const monday = s => addDays(s, -((D(s).getDay() + 6) % 7));
 export const wday = s => (D(s).getDay() + 6) % 7;
 const yr = d => d.getFullYear() === new Date().getFullYear() ? "" : ` ${d.getFullYear()}`;
 export const day = s => { if (!s) return "—"; const d = D(s); return `${d.getDate()} ${MONTHS[d.getMonth()]}${yr(d)}`; };
+export const dm = s => { const d = D(s); return `${d.getDate()} ${MONTHS[d.getMonth()]}`; };
 export const dayw = s => s ? `${DAYS[wday(s)]} ${day(s)}` : "—";
 export const month = s => { const d = D(s); return `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`; };
 export const ago = s => {
@@ -41,3 +42,17 @@ export const secs = t => {
 };
 export const distance = m => Math.abs(m - 21097) < 150 ? "semi-marathon" : Math.abs(m - 42195) < 150 ? "marathon" : num(m / 1000, m % 1000 ? 1 : 0) + " km";
 export const plural = (n, one, many) => `${num(n)} ${n > 1 ? many || one + "s" : one}`;
+
+// A race time as people write it: "1:35:00", "1h35", "1:35", "95 min", "42". "1:35" is 1 h 35 on a half marathon and
+// 1 min 35 on a 600 m: the reading that gives a human pace wins. "" -> null; unreadable -> NaN
+export const aim = (t, meters) => {
+  t = String(t ?? "").trim().toLowerCase().replace(/\s+/g, "");
+  if (!t) return null;
+  const n = (t.match(/\d+/g) || []).map(Number), human = s => { const p = s / meters * 1000; return p >= 130 && p <= 1200; };
+  if (!n.length || n.length > 3 || /[^\dh:m'’"s.in]/.test(t)) return NaN;
+  const reads = n.length === 3 ? [n[0] * 3600 + n[1] * 60 + n[2]] : n.length === 2 ? (/h/.test(t) ? [n[0] * 3600 + n[1] * 60] : [n[0] * 60 + n[1], n[0] * 3600 + n[1] * 60]) : /h/.test(t) ? [n[0] * 3600] : [n[0] * 60, n[0] * 3600];
+  return reads.find(human) ?? NaN;
+};
+export const AIM_HELP = "Écris le temps comme 1:35:00, 1h35 ou 42:30.";
+// minutes -> "45 min", "1 h 05"
+export const mins = m => m < 60 ? `${Math.round(m)} min` : hm(m);

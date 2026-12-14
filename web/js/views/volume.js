@@ -3,11 +3,13 @@ import { nodata } from "../app.js";
 import { calendar, plot } from "../charts.js";
 import * as f from "../format.js";
 import { map } from "../map.js";
-import { $, card, FAMILIES, family, html, on, seg, table, tabs, tiles, top } from "../ui.js";
+import { $, card, FAMILIES, family, html, on, seg, table, tabs, top } from "../ui.js";
 import { TABS } from "./progress.js";
 
 const keep = { period: "6m", sport: "run" }, SC = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"];
 const PERIODS = [["1m", "1 mois"], ["3m", "3 mois"], ["6m", "6 mois"], ["1a", "1 an"], ["2a", "2 ans"], ["tout", "Tout"]];
+
+const rec = p => html`<a class="plain" href="#/activites/${p.label_id}"><b>${p.approx ? "≤ " : ""}${f.dur(p.time)}</b><br><span class="muted">${f.pacek(p.time / p.meters * 1000)} · ${f.day(p.date)}</span></a>`;
 
 export default async function (el, { state, put }) {
   if (!state.has_data) { el.innerHTML = html`${top("Progrès", "", tabs(TABS, "progres/volume"))}<div class="grid">${nodata()}</div>`; return; }
@@ -23,10 +25,10 @@ export default async function (el, { state, put }) {
         <div class="trio"><div><span>Séances</span><b>${f.num(n.sessions)}</b><em>${f.num(n.sessions_week, 1)} par semaine</em></div><div><span>Par semaine</span><b>${run ? f.num(n.km_week, 1) : f.num(n.hours / Math.max(1, (Date.now() - f.D(d.start)) / 6048e5), 1)}</b><em>${unit}</em></div><div><span>${run ? "Allure moyenne" : "Distance"}</span><b>${run ? f.pace(n.pace) : f.num(n.km)}</b><em>${run ? "/km" : "km"}</em></div><div class="hideS"><span>Régularité</span><b>${d.streak}</b><em>${d.streak > 1 ? "semaines d'affilée" : "semaine"}</em></div></div></section>
       ${card(run ? `Kilomètres par ${per}` : `Heures par ${per}`, "selon le type de séance".slice(0, run ? 99 : 0), html`<div id="v1"></div>`, "s12")}
       ${card("12 derniers mois", "plus foncé : plus long", html`<div id="v2"></div>`, "s12")}
-      ${run ? card("Records personnels", "meilleur temps dans une sortie", d.prs.length ? table(["Distance", { r: "Temps" }, { r: "Allure" }, { r: "Date" }], d.prs.map(p => [html`<b>${p.distance}</b>`, html`<b>${f.dur(p.time)}</b>`, f.pacek(p.time / p.meters * 1000), f.day(p.date)])) : html`<p class="note">Ils se calculent sur les fichiers FIT détaillés.</p>`, "s6") : ""}
+      ${run ? card("Records personnels", "dans une sortie", html`${table(["Distance", { r: "Record" }, { r: "Cette année" }], d.prs.map(p => [html`<b>${p.distance}</b>`, rec(p), p.year ? rec(p.year) : "—"]))}<p class="note">${d.coverage.detailed < d.coverage.runs ? `${d.coverage.detailed} sorties sur ${d.coverage.runs} sont lues seconde par seconde. Pour les autres, seule l'allure moyenne est connue : « ≤ » veut dire au moins aussi bon. COROS donne 50 fichiers par jour, la suite arrive à chaque synchronisation.` : "Meilleur passage sur la distance, n'importe où dans une sortie. Les trails ne comptent pas."}</p>`, "s6") : ""}
       <div class="stack s6">${card("Cumul de l'année", "km", html`<div id="v3"></div>`)}
-        ${card("Plus grosses doses", "", html`<div class="list">${[["Plus longue sortie", R.longest], ["Meilleure semaine", R.best_week], ["Meilleur mois", R.best_month]].map(([l, x]) => html`<div class="row" style="grid-template-columns:1fr auto"><span class="nm"><b>${l}</b><span>${l === "Meilleur mois" ? f.month(x.date) : f.day(x.date)}</span></span><span class="rv"><b>${f.km(x.km)}</b></span></div>`)}</div>`)}</div>
-      ${d.per_year.length > 1 || !run ? card("Année par année", "", table(["Année", { r: "Distance" }, { r: "Séances" }, { r: "Temps" }, { r: "Plus longue" }], d.per_year.map(y => [html`<b>${y.year}</b>`, f.km(y.km, 0), f.num(y.sessions), f.hm(y.hours * 60), f.km(y.longest)])), "s6") : ""}
+        ${card("Plus grosses doses", "", html`<div class="list">${[["Plus longue sortie", R.longest], ["Meilleure semaine", R.best_week], ["Meilleur mois", R.best_month]].map(([l, x]) => html`<div class="row" style="grid-template-columns:1fr auto"><span class="nm"><b>${l}</b><span>${l === "Meilleur mois" ? f.month(x.date) : f.day(x.date)}</span></span><span class="rv"><b>${f.km(x.km)}</b></span></div>`)}</div>`)}
+        ${d.per_year.length > 1 || !run ? card("Année par année", "", table(["Année", { r: "Distance" }, { r: "Séances" }, { r: "Temps" }, { r: "Plus longue" }], d.per_year.map(y => [html`<b>${y.year}</b>`, f.km(y.km, 0), f.num(y.sessions), f.hm(y.hours * 60), f.km(y.longest)]))) : ""}</div>
       ${d.by_sport ? card("Par sport", "", table(["Sport", { r: "Séances" }, { r: "Temps" }, { r: "Distance" }], d.by_sport.sort((a, b) => b.hours - a.hours).map(s => [html`<b>${s.sport}</b>`, f.num(s.n), f.hm(s.hours * 60), s.km ? f.km(s.km, 0) : "—"])), "s6") : ""}
       ${d.tracks.length > 2 ? card("Où tu cours", f.plural(d.tracks.length, "tracé"), html`<div id="v4"></div>`, "s12") : ""}</div>`;
     put();

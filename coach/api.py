@@ -7,13 +7,12 @@ import logging
 import os
 from datetime import date
 from pathlib import Path
-from typing import Any
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from coach import athletes, jobs, plan_ops, report, screens, service
+from coach import actions, athletes, jobs, plan_ops, screens, service
 from coach import goals as gl
 from coach import plan_builder as pb
 from coach import plan_edit as pe
@@ -21,7 +20,6 @@ from coach import profile as pf
 from coach.config import ROOT, Settings
 from coach.db import DB
 from coach.jsonable import jsonable
-from coach.metrics import progress as prog
 
 WEB = next((p for p in (ROOT / "web", Path(__file__).parent / "web") if p.exists()), ROOT / "web")  # sources, or installed package
 MAX_UPLOAD = 300 * 2**20
@@ -66,6 +64,11 @@ async def _unknown(_: Request, e: athletes.UnknownAthlete):
     return JSONResponse({"detail": e.args[0], "code": "athlete"}, 404)
 
 
+@app.exception_handler(actions.Unknown)
+async def _missing(_: Request, e: actions.Unknown):
+    return JSONResponse({"detail": e.args[0]}, 404)
+
+
 @app.exception_handler(pe.PlanError)
 @app.exception_handler(jobs.Busy)
 @app.exception_handler(ValueError)
@@ -108,9 +111,7 @@ def get_activity(label_id: str, c: Ctx = C):
 
 @app.put("/api/activities/{label_id}/verdict")
 def put_verdict(label_id: str, c: Ctx = C, text: str = Body(..., max_length=5000), score: float | None = Body(None, ge=0, le=10)):
-    if not c[1].activity(label_id):
-        raise HTTPException(404, "Séance inconnue.")
-    c[1].save_verdict(label_id, text.strip(), score)
+    actions.save_verdict(c[1], label_id, text, score)
     return {"ok": True}
 
 
@@ -141,9 +142,7 @@ def get_volume(c: Ctx = C, period: str = "1a", sport: str = Query("run", pattern
 
 @app.get("/api/report")
 def get_report(c: Ctx = C, week: str | None = None):
-    s, db = c
-    rep = report.regenerate(db, s, _day(week)) if week else report.ensure_last_week(db, s)
-    return jsonable({**rep, "weeks": sorted(report.reports(db), reverse=True)})
+    return jsonable(actions.week_report(c[1], c[0], week))
 
 
 # ---- profile, goals, athletes --------------------------------------------------------------------------------
@@ -168,6 +167,16 @@ def put_profile(changes: dict = Body(...), c: Ctx = C):
     return {"ok": True, "job": job}
 
 
+@app.get("/api/goals")
+def get_goals(c: Ctx = C):
+    return jsonable(screens.objective(c[1], c[0]))
+
+
+@app.get("/api/estimate")
+def get_estimate(c: Ctx = C, distance_m: float = Query(ge=400, le=400000), ascent_m: float = Query(0, ge=0, le=30000), day: date | None = None):
+    return jsonable(screens.estimate(c[1], c[0], distance_m, ascent_m, day.isoformat() if day else None))
+
+
 @app.post("/api/goals")
 def post_goal(data: dict = Body(...), c: Ctx = C):
     return jsonable(gl.save_goal(c[1], data, c[0]).__dict__)
@@ -187,19 +196,7 @@ def post_athlete(name: str = Body(..., embed=True, max_length=60)):
 @app.post("/api/vma-tests")
 def post_test(c: Ctx = C, kind: str = Body(...), day: str = Body(...), distance_m: float | None = Body(None), time_s: float | None = Body(None),
               kmh: float | None = Body(None)):
-    if kind not in prog.TEST_KINDS:
-        raise ValueError("Type de test inconnu.")
-    if date.fromisoformat(day) > date.today():
-        raise ValueError("La date du test est à venir.")
-    if (kind == "6min" and not distance_m) or (kind == "effort" and not (distance_m and time_s)) or (kind == "manuel" and not kmh):
-        raise ValueError("Complète le résultat du test.")
-    v = prog.vma_from_test(kind, distance_m=distance_m, time_s=time_s, kmh=kmh)
-    if not 6 <= v * 3.6 <= 27:
-        raise ValueError(f"Résultat improbable ({v * 3.6:.1f} km/h) : vérifie la distance et le temps.".replace(".", ",", 1))
-    detail = {"6min": f"test 6 min, {distance_m or 0:.0f} m", "effort": f"{distance_m or 0:.0f} m en {pb.hms(time_s or 0)}",
-              "manuel": f"VMA saisie {kmh or 0:.1f} km/h".replace(".", ",")}[kind]
-    service.add_vma_test(c[1], day, kind, v, detail)
-    return {"vma_kmh": v * 3.6}
+    return actions.add_vma_test(c[1], kind, day, distance_m, time_s, kmh)
 
 
 @app.delete("/api/vma-tests/{day}")
@@ -218,43 +215,38 @@ def get_plan(c: Ctx = C, week: str | None = None):
 
 @app.get("/api/plan/editor")
 def get_editor(day: str, c: Ctx = C):
-    """What the editor of a day starts from: its current sessions, the templates with their paces, the days to swap with."""
-    s, db = c
-    waiting, x = screens.pending(db), plan_ops.context(db, s)
-    row = plan_ops.day_row(db, day)
-    d0 = date.fromisoformat(day)
-    ran = {a["date"] for a in db.activities(date.today().isoformat())}
-    near = [r for r in db.plan_days(date.today().isoformat()) if abs((date.fromisoformat(r["date"]) - d0).days) <= 10 and r["date"] != day
-            and not pe.day_is_done(r) and r["date"] not in ran]
-    return jsonable({"date": day, "courses": screens._courses(screens.effective(row, waiting), x["a"]), "templates": pe.TEMPLATES,
-                     "paces": x["paces"], "swaps": [{"date": r["date"], "what": pe.describe(screens.effective(r, waiting))} for r in near]})
+    return jsonable(actions.plan_editor(c[1], c[0], day))
 
 
 @app.post("/api/plan/change")
 def post_change(c: Ctx = C, day: str = Body(...), op: dict = Body(...), keep: bool = Body(False)):
-    """Preview of an operation on a day; with `keep`, it joins the changes waiting to be sent."""
-    s, db = c
-    changes = plan_ops.operation(db, s, day, op)
-    a = service.athlete(db, s)
-    return jsonable({"changes": [{"date": ch["date"], "after": screens._courses(ch["after"], a)} for ch in changes],
-                     "pending": plan_ops.queue(db, changes) if keep else len(screens.pending(db))})
+    return jsonable(actions.plan_change(c[1], c[0], day, op, keep))
 
 
 @app.post("/api/plan/bulk")
 def post_bulk(c: Ctx = C, scope: str = Body("week", pattern="^(week|rest)$"), week: str = Body(...), only_quality: bool = Body(False),
               volume_pct: float = Body(100), shift_s: int = Body(0), keep: bool = Body(False)):
-    s, db = c
-    changes = plan_ops.bulk(db, s, scope, screens._monday(_day(week)), only_quality, volume_pct, shift_s)
-    return {"days": len(changes), "pending": plan_ops.queue(db, changes) if keep else len(screens.pending(db))}
+    return actions.plan_bulk(c[1], c[0], week, scope, only_quality, volume_pct, shift_s, keep)
+
+
+@app.post("/api/plan/days")
+def post_days(c: Ctx = C, run_days: list[int] = Body(...), long_day: int = Body(6, ge=0, le=6), keep: bool = Body(False)):
+    return actions.plan_days(c[1], c[0], run_days, long_day, keep)
+
+
+@app.post("/api/plan/target")
+def post_target(c: Ctx = C, time_s: float = Body(..., ge=60, le=400000), keep: bool = Body(False)):
+    return actions.plan_target(c[1], c[0], time_s, keep)
+
+
+@app.post("/api/plan/undo")
+def post_undo(c: Ctx = C):
+    return plan_ops.undo(c[1], c[0])
 
 
 @app.post("/api/plan/suggestion")
 def post_suggestion(title: str = Body(..., embed=True), c: Ctx = C):
-    s, db = c
-    sg = next((x for x in pe.suggestions(db, s) if x["title"] == title), None)
-    if not sg:
-        raise pe.PlanError("Cette suggestion n'est plus d'actualité.")
-    return {"pending": plan_ops.queue(db, sg["changes"])}
+    return actions.plan_suggestion(c[1], c[0], title)
 
 
 @app.delete("/api/plan/pending")
@@ -282,53 +274,33 @@ def get_generator(c: Ctx = C):
 
 @app.post("/api/drafts")
 def post_draft(c: Ctx = C, params: dict = Body(...), keep: bool = Body(False)):
-    s, db = c
-    p = plan_ops.draft_params(db, s, params)
-    plan = pb.build(p)
-    return jsonable({**plan_ops.draft_view(db, s, plan), "name": p.name, "id": pb.save_draft(db, p, plan) if keep else None})
-
-
-def _draft(db: DB, draft_id: str) -> dict:
-    d = next((x for x in pb.drafts(db) if x["id"] == draft_id), None)
-    if not d:
-        raise HTTPException(404, "Brouillon inconnu.")
-    return d
+    return jsonable(actions.draft_preview(c[1], c[0], params, keep))
 
 
 @app.get("/api/drafts/{draft_id}")
 def get_draft(draft_id: str, c: Ctx = C):
-    d = _draft(c[1], draft_id)
-    return jsonable({**plan_ops.draft_view(c[1], c[0], d["plan"]), **screens.draft_row(d), "weeks": plan_ops.draft_view(c[1], c[0], d["plan"])["weeks"]})
+    return jsonable(actions.draft(c[1], c[0], draft_id))
 
 
 @app.put("/api/drafts/{draft_id}/days/{day}")
-def put_draft_day(draft_id: str, day: str, c: Ctx = C, op: dict = Body(..., embed=True)):
-    s, db = c
-    d, x = _draft(db, draft_id), plan_ops.context(db, s)
-    prm = d["params"]
-    x |= {"vma": prm["vma"], "threshold": prm["threshold_pace"]}
-    x["paces"] = {**x["paces"], "easy": pb.easy_pace(prm["vma"])}
-    _day(day)
-    new = plan_ops.workout(op.get("params") or {}, x) if op.get("type") == "workout" else plan_ops.template(op.get("template", ""), op.get("params") or {}, x)
-    pb.set_draft_day(db, draft_id, day, [] if new.get("sportType") == 4 else [new])
-    return {"ok": True}
+def put_draft_day(draft_id: str, day: str, c: Ctx = C, op: dict = Body(...), keep: bool = Body(True)):
+    return jsonable(actions.draft_day(c[1], c[0], draft_id, day, op, keep))
 
 
 @app.delete("/api/drafts/{draft_id}")
 def del_draft(draft_id: str, c: Ctx = C):
-    _draft(c[1], draft_id)
-    pb.delete_draft(c[1], draft_id)
+    actions.draft_delete(c[1], draft_id)
     return {"ok": True}
 
 
 @app.post("/api/drafts/{draft_id}/start")
 def start_draft(draft_id: str, c: Ctx = C, where: str = Body(..., embed=True, pattern="^(app|coros)$")):
     s, db = c
-    _draft(db, draft_id)
     if where == "app":
-        pb.activate_local(db, draft_id)
+        actions.draft_start(db, s, draft_id, where)
         return {"job": None}
-    return {"job": jobs.start(s.athlete, "Création du plan dans COROS", lambda log: asyncio.run(pb.create_in_coros(s, db, draft_id)))["id"]}
+    actions.draft(db, s, draft_id)  # 404 before starting anything
+    return {"job": jobs.start(s.athlete, "Création du plan dans COROS", lambda log: actions.draft_start(db, s, draft_id, where))["id"]}
 
 
 @app.get("/api/library")
@@ -347,7 +319,7 @@ def post_race(c: Ctx = C, prm: dict = Body(...)):
 @app.post("/api/race/queue")
 def post_race_queue(c: Ctx = C, prm: dict = Body(...)):
     from coach import raceday
-    return {"pending": raceday.queue(c[1], c[0], prm)}
+    return raceday.queue(c[1], c[0], prm)
 
 
 # ---- data ---------------------------------------------------------------------------------------------------
@@ -365,31 +337,24 @@ async def post_import(request: Request, name: str = Query(..., max_length=300), 
     return jsonable(await asyncio.to_thread(import_upload, Path(name).name, bytes(data), db, s.fit_dir))
 
 
-def _sync(s: Settings, db: DB, days: int, log) -> Any:
-    from coach.sync import analyze, sync_mcp
-    asyncio.run(sync_mcp(s, db, days=days, interactive=False, log=log))
-    return analyze(s, db, log=log)
-
-
 @app.post("/api/jobs/{kind}")
 def post_job(kind: str, c: Ctx = C, days: int = Query(21, ge=1, le=5000)):
-    from coach.sync import analyze, refresh_plan, sync_history
+    from coach.sync import analyze
     s, db = c
-
-    async def plan_only():
-        from coach.sources.coros_mcp import CorosMCP
-        async with CorosMCP(s) as x:
-            await refresh_plan(x, db)
 
     async def login():
         from coach.sources.coros_mcp import CorosMCP
         async with CorosMCP(s, interactive=True) as x:
-            return len(await x.tool_names())
+            await x.tool_names()
+
+    def connect(log) -> int:
+        asyncio.run(login())
+        log("Compte connecté. Chargement de tes séances…")
+        return actions.sync(db, s, days, log)
     work = {
-        "sync": ("Synchronisation COROS", lambda log: _sync(s, db, days, log)),
-        "history": ("Historique COROS", lambda log: asyncio.run(sync_history(s, db, days=days, log=log))),
-        "plan": ("Lecture du plan COROS", lambda log: asyncio.run(plan_only())),
-        "login": ("Connexion à COROS", lambda log: asyncio.run(login())),
+        "sync": ("Synchronisation COROS", lambda log: actions.sync(db, s, days, log)),
+        "plan": ("Lecture du plan COROS", lambda log: actions.reread_plan(db, s)),
+        "login": ("Connexion à COROS", connect),
         "analyze": ("Analyse des séances", lambda log: analyze(s, db, log=log)),
     }.get(kind)
     if not work:

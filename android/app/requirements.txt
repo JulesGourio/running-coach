@@ -1,0 +1,8 @@
+# The engine's dependencies on the phone: pyproject.toml without the PC-only ones (mcp, fastapi, uvicorn).
+# Chaquopy picks its Android builds of pandas and numpy; the others are pure Python.
+pandas
+numpy
+httpx
+fitdecode
+python-dotenv
+tzdata

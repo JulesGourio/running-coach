@@ -8,3 +8,5 @@ __pycache__/
 .pytest_cache/
 # Notes personnelles pour Claude (objectif, forme, historique du plan) : modèle dans CLAUDE.local.example.md
 CLAUDE.local.md
+# Archives de « coach export » : données personnelles.
+carnet-de-course*.zip

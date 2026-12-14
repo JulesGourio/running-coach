@@ -175,10 +175,10 @@ def progress(db: DB, s: Settings) -> dict:
     # Predictions are for the race being prepared (climb converted to flat km), else the profile's reference distance.
     D = goal.flat_distance_m if goal else pf.load(db).ref_distance_m
 
-    # Interval sessions (reps isolated from recovery) are the only near-max efforts in the data: no race or
-    # continuous 5/10 km this year. VMA is reverse-engineered from them, then extrapolated to the race.
-    rep_sessions = [(date.fromisoformat(x["date"]), an[x["label_id"]]["metrics"].get("quality_segments") or [])
-                    for x in acts]
+    # What was really run decides: repetitions and long continuous efforts, session by session.
+    proofs = [{"date": date.fromisoformat(x["date"]), "label_id": x["label_id"], "records": m.get("records") or {},
+               "reps": m.get("quality_segments") or []}
+              for x in acts if x.get("sport_type") != 102 for m in [an[x["label_id"]]["metrics"]]]
     hr_fits = [(date.fromisoformat(x["date"]), an[x["label_id"]]["metrics"].get("hr_speed")) for x in acts]
     fit = [f for f in db.fitness() if f.get("vo2max") or f.get("p10")]
     last_fit = fit[-1] if fit else {}
@@ -187,44 +187,35 @@ def progress(db: DB, s: Settings) -> dict:
 
     def retained(end: date) -> tuple[float | None, str, dict]:
         """Training VMA at a date, the one every pace is computed from: a recent functional field test (6 minutes
-        or a timed effort), else the heart-rate line of the best interval session (never below the paces actually
-        run), else the paces run, else COROS threshold pace. A value typed in (a ramp test like the VAMEVAL) is
-        shown but not used: a ramp test ends on a sprint and overstates what can be held in 1 km reps."""
+        or a timed effort), else the speeds really held in the best sessions, else the heart rate / speed line, else
+        threshold pace. A value typed in (a ramp test like the VAMEVAL) is shown but not used: a ramp test ends on a
+        sprint and overstates what can be held in 1 km reps."""
         t = latest_vma_test(db, end, functional=True)
-        if t:
-            return t["vma"], "test", {}
-        paces = prog.estimate_vma(rep_sessions, a.threshold_pace, a.hr_max, end)
+        paces = prog.estimate_vma(proofs, a.threshold_pace, end)
         cardio = prog.vma_from_hr_fits(hr_fits, a.hr_max, end)
         detail = {"paces": paces, "cardio": cardio}
-        if cardio:
-            return max(cardio["vma"], paces["vma"] if paces else 0), "cardio", detail
+        if t:
+            return t["vma"], "test", detail
         if paces:
-            return paces["vma"], "fractionnes", detail
+            return paces["vma"], "allures", detail
+        if cardio:
+            return cardio["vma"], "cardio", detail
         return seuil, "seuil", detail
 
     v_ret, source, det = retained(today)
-    paces_now, cardio_now = det.get("paces") or prog.estimate_vma(rep_sessions, a.threshold_pace, a.hr_max, today), \
-        det.get("cardio") or prog.vma_from_hr_fits(hr_fits, a.hr_max, today)
+    paces_now, cardio_now = det["paces"], det["cardio"]
     vma = {
         "retenue": v_ret, "source": source, "test": test, "peak": latest_vma_test(db, today, kinds=("manuel",)),
-        "fractionnes": paces_now["vma"] if paces_now else None,
-        "fractionnes_seances": paces_now["sessions"] if paces_now else [],
+        "allures": paces_now["vma"] if paces_now else None,
+        "preuves": paces_now["sessions"][:6] if paces_now else [],
         "cardio": cardio_now["vma"] if cardio_now else None,
         "cardio_range": (cardio_now["vma_at_95"], cardio_now["vma_at_max"]) if cardio_now else None,
         "cardio_date": cardio_now["date"] if cardio_now else None,
         "seuil": seuil,
         "vo2max": (last_fit["vo2max"] / 3.5) / 3.6 if last_fit.get("vo2max") else None,  # Léger: VO2max ≈ 3.5 × VMA (km/h)
     }
-    preds = {}
-    if v_ret:
-        preds[f"VMA d'entraînement ({VMA_SOURCES[source]})"] = prog.predict_from_vma(v_ret, D)
-    # COROS and threshold pace always stay in: converting a VMA to a 10 km time assumes an endurance level (~90 %
-    # of VMA held for 40 min) that isn't measured, so no single VMA should decide the prediction alone.
-    coros = coros_prediction(last_fit, D)
-    if coros:
-        preds["COROS"] = coros
-    if seuil and source != "seuil":
-        preds["Allure seuil"] = prog.predict_from_vma(seuil, D)
+    km_week = weekly_km(db)
+    preds = race_times(v_ret, seuil if source != "seuil" else None, last_fit, D, km_week)
     estimate = float(np.median(list(preds.values()))) if preds else None
 
     series = []
@@ -232,15 +223,15 @@ def progress(db: DB, s: Settings) -> dict:
         end = today - timedelta(weeks=w)
         v, _, _ = retained(end)
         if v and v != seuil:
-            series.append((end, prog.predict_from_vma(v, D)))
+            series.append((end, from_vma(v, D, km_week)))
+    if series and series[-1][1] and estimate:  # same shape, ending on the estimate shown next to it
+        k = estimate / series[-1][1]
+        series = [(d, t * k) for d, t in series]
     goal_day = goal.day if goal else None
-    spread = (max(preds.values()) - min(preds.values())) / 2 if len(preds) > 1 else 0.0
+    # the methods disagree, and the day itself counts (weather, course, shape of the day): about 1 %
+    spread = ((max(preds.values()) - min(preds.values())) / 2 if len(preds) > 1 else 0.0) + 0.01 * (estimate or 0)
     proj = prog.projection_from_current(estimate, series, goal_day, today, spread=spread) if goal_day and estimate else None
-    probs = {}
-    if proj:
-        for label, t in (("A", goal.target_a), ("B", goal.target_b)):
-            if t:
-                probs[label] = prog.prob_under(t, proj)
+    chance = prog.prob_under(goal.target_s, proj) if proj and goal.target_s else None
     # Pace of the reps, session by session, grouped by what kind of session it was: progress on the work
     # actually done, rather than heart-rate based indirect indicators.
     rep_trend = []
@@ -258,11 +249,12 @@ def progress(db: DB, s: Settings) -> dict:
     return {"goal": goal, "distance_m": goal.distance_m if goal else D, "flat_distance_m": D,
             "athlete": a.__dict__ | {"lt_hr": a.lt_hr}, "ref_hr": ref_hr, "pace_at_hr": pace_hr, "ef_rows": ef_rows,
             "rep_trend": sorted(rep_trend, key=lambda r: r["date"]),
-            "best_efforts": eff90, "vma": vma, "estimate": estimate, "predictions": preds,
-            "prediction_series": series, "projection": proj, "probabilities": probs}
+            "best_efforts": eff90, "vma": vma, "estimate": estimate, "predictions": preds, "endurance": km_week,
+            "correction": from_vma(v_ret, D, km_week) / prog.predict_from_vma(v_ret, D) - 1 if v_ret else 0.0,
+            "prediction_series": series, "projection": proj, "chance": chance}
 
 
-VMA_SOURCES = {"test": "test", "cardio": "FC-vitesse", "fractionnes": "allures des fractionnés", "seuil": "seuil COROS"}
+VMA_SOURCES = {"test": "ton test", "allures": "tes meilleures séances", "cardio": "cardio", "seuil": "allure seuil"}
 TEST_VALID_DAYS = 70
 
 
@@ -288,6 +280,46 @@ def delete_vma_test(db: DB, day: str) -> None:
     db.set_meta("vma_tests", json.dumps([t for t in vma_tests(db) if t["date"] != day]))
 
 
+def weekly_km(db: DB, weeks: int = 6) -> float:
+    """Usual weekly volume: what the last weeks say of endurance."""
+    since = (date.today() - timedelta(days=7 * weeks - 1)).isoformat()
+    return sum(x["distance_km"] or 0 for x in db.activities(since)) / weeks
+
+
+def from_vma(vma: float, distance_m: float, km_week: float) -> float:
+    t = prog.predict_from_vma(vma, distance_m)
+    return t * prog.endurance_correction(km_week, distance_m, t)
+
+
+def race_times(vma: float | None, threshold_vma: float | None, fit: dict, distance_m: float, km_week: float) -> dict[str, float]:
+    """Time over a distance, method by method. COROS and threshold pace always stay in: turning a VMA into a race time
+    assumes an endurance that isn't measured, so no single VMA should decide alone. The estimate is the median."""
+    m = {}
+    if vma:
+        m["VMA d'entraînement"] = from_vma(vma, distance_m, km_week)
+    if threshold_vma:
+        m["Allure seuil"] = from_vma(threshold_vma, distance_m, km_week)
+    if t := coros_prediction(fit, distance_m):
+        m["COROS"] = t
+    return m
+
+
+def estimate_over(db: DB, s: Settings, distance_m: float, ascent_m: float = 0, day: str | None = None) -> dict:
+    """What the athlete could run today over a distance, and on race day when it is known, to say it while a goal is
+    being written."""
+    pr = progress(db, s)
+    vma, fit = pr["vma"], next((f for f in reversed(db.fitness()) if f.get("p10")), {})
+    D = distance_m + 10 * (ascent_m or 0)
+    m = race_times(vma.get("retenue"), vma.get("seuil") if vma["source"] != "seuil" else None, fit, D, weekly_km(db))
+    if not m:
+        return {"estimate": None, "projection": None}
+    now, lo, hi = float(np.median(list(m.values()))), min(m.values()), max(m.values())
+    proj = None
+    if day and date.fromisoformat(day) > date.today():
+        proj = prog.projection_from_current(now, pr["prediction_series"], date.fromisoformat(day), date.today(), spread=(hi - lo) / 2 + 0.01 * now)
+    return {"estimate": now, "low": lo, "high": hi, "projection": proj}
+
+
 def coros_prediction(fit: dict, distance_m: float) -> float | None:
     """COROS predicts four distances; another one is extended from the closest with Riegel's formula."""
     known = [(d, fit[k]) for d, k in RACE_DISTANCES.values() if fit.get(k)]
@@ -307,30 +339,24 @@ def predictions_all(db: DB, s: Settings, pr: dict | None = None) -> list[dict]:
     pr = pr or progress(db, s)
     vma = pr["vma"]
     fit = next((f for f in reversed(db.fitness()) if f.get("p10")), {})
-    recs = {r["meters"]: r for r in hist.personal_records(db)[0]}
+    recs, km_week = hist.best_times(db), pr["endurance"]
     out = []
     distances = {name: d for name, (d, _) in RACE_DISTANCES.items()}
     D = pr["flat_distance_m"]
     if not any(abs(D - d) < 150 for d in distances.values()):  # an unusual race distance gets its own row
         distances[gl.distance_label(D) + (" (équivalent plat)" if pr["goal"] and pr["goal"].ascent_m else "")] = D
     for name, dist in sorted(distances.items(), key=lambda x: x[1]):
-        m = {}
-        if vma.get("retenue"):
-            m["VMA d'entraînement"] = prog.predict_from_vma(vma["retenue"], dist)
-        if vma.get("seuil"):
-            m["Allure seuil"] = prog.predict_from_vma(vma["seuil"], dist)
-        if coros_prediction(fit, dist):
-            m["COROS"] = coros_prediction(fit, dist)
+        m = race_times(vma.get("retenue"), vma.get("seuil") if vma["source"] != "seuil" else None, fit, dist, km_week)
         est = float(np.median(list(m.values()))) if m else None
         r = recs.get(dist)
         out.append({"distance": name, "meters": dist, "methods": m, "estimate": est,
                     "pace": est / (dist / 1000) if est else None,
-                    "real": {"time": r["time"], "date": r["date"], "pace": r["time"] / (dist / 1000)} if r else None})
+                    "real": {"time": r["time"], "date": r["date"], "approx": r["approx"], "label_id": r["label_id"], "pace": r["time"] / (dist / 1000)} if r else None})
     return out
 
 
 def goal_track(db: DB, s: Settings, pr: dict | None = None) -> list[dict]:
-    """Week-by-week record of the estimate, the race-day projection and the chances for goals A and B. The
+    """Week-by-week record of the estimate, the race-day projection and the chances of the time aimed at. The
     current week is (re)written on each call, so the history builds up week after week (earlier weeks aren't
     reconstructed: the estimate combines methods whose past values aren't all known)."""
     pr = pr or progress(db, s)
@@ -345,7 +371,7 @@ def goal_track(db: DB, s: Settings, pr: dict | None = None) -> list[dict]:
         today = date.today()
         wk = (today - timedelta(days=today.weekday())).isoformat()
         track[wk] = {"week": wk, "goal": goal.id, "estimate": pr["estimate"], "projected": proj["projected"], "low": proj["low"],
-                     "high": proj["high"], "A": pr["probabilities"].get("A"), "B": pr["probabilities"].get("B"), "source": "mesuré"}
+                     "high": proj["high"], "chance": pr["chance"], "source": "mesuré"}
     rows = sorted(track.values(), key=lambda t: t["week"])
     db.set_meta("goal_track", json.dumps([t for t in stored if not mine(t)] + rows))
     return rows
@@ -415,7 +441,7 @@ def overview(db: DB, s: Settings) -> dict:
         "distance_reference_m": pr["distance_m"],
         "estimation_s": round(pr["estimate"]) if pr["estimate"] else None,
         "projection": pr["projection"],
-        "probabilites": pr["probabilities"],
+        "chance_temps_vise": pr["chance"],
         "vma_m_s": pr["vma"],
         "predictions_distances": [{"distance": r["distance"], "estimation_s": round(r["estimate"]) if r["estimate"] else None,
                                    "methodes_s": {k: round(v) for k, v in r["methods"].items()}, "meilleure_reelle": r["real"]}

@@ -47,6 +47,20 @@ def test_fading_reps_are_judged():
     assert 5 < v["score"] < 7.5
 
 
+def test_another_session_than_planned_gets_no_mark():
+    df, laps = build([{"pace": 340, "hr": 150, "sec": 2700}])
+    v = judge(compute_session_metrics(df, A), A, VO2_COURSE, df, laps)
+    assert v["score"] is None and v["reps"] is None and "autre_seance" in v["flags"]
+    assert v["type"] == "footing" and "Autre séance" in v["findings"][0]
+
+
+def test_much_longer_than_planned_costs_more():
+    df, _ = build([{"pace": 355, "hr": 145, "sec": 2900}])
+    m = compute_session_metrics(df, A)
+    long = judge({**m, "distance_m": m["distance_m"] * 2}, A, EASY_COURSE, df, [])
+    assert long["score"] < judge(m, A, EASY_COURSE, df, [])["score"] - 1.5
+
+
 def test_easy_run_discipline():
     easy, _ = build([{"pace": 355, "hr": 145, "sec": 2900}])
     m = compute_session_metrics(easy, A)
@@ -94,17 +108,46 @@ def test_predictions():
     assert 0 <= prog.prob_under(2400, proj) < prog.prob_under(2490, proj) <= 1
 
 
+def _reps(n, seconds, meters, hr=185.0):
+    return [{"duration_s": float(seconds), "distance_m": float(meters), "avg_pace": seconds / meters * 1000, "avg_hr": hr}] * n
+
+
 def test_vma_from_intervals_and_10k_prediction():
     # 12 x 400 m in 88 s (3:40/km) and 6 x 1 km at 4:02: a runner around VMA 15.3 km/h, 10 km ~43-44 min.
-    s400 = [{"duration_s": 88.0, "distance_m": 400.0, "avg_pace": 220.0, "avg_hr": 185.0}] * 12
-    s1k = [{"duration_s": 242.0, "distance_m": 1000.0, "avg_pace": 242.0, "avg_hr": 186.0}] * 6
-    easy = [{"duration_s": 95.0, "distance_m": 400.0, "avg_pace": 250.0, "avg_hr": 160.0}] * 8
-    sessions = [(date(2026, 9, 16), s400), (date(2026, 9, 24), s1k), (date(2026, 9, 20), easy)]
-    v = prog.estimate_vma(sessions, threshold_pace=262, hr_max=200, end=date(2026, 9, 25))
+    sessions = [{"date": date(2026, 9, 16), "reps": _reps(12, 88, 400)}, {"date": date(2026, 9, 24), "reps": _reps(6, 242, 1000)},
+                {"date": date(2026, 9, 20), "reps": _reps(8, 95, 400)}]
+    v = prog.estimate_vma(sessions, 262, date(2026, 9, 25))
     assert 15.0 < v["vma"] * 3.6 < 15.7
-    assert "2026-09-20" not in v["sessions"]  # HR never near max: not a capacity signal
+    used = [p["date"] for p in v["sessions"] if p["used"]]
+    assert sorted(used) == ["2026-09-16", "2026-09-24"] and len(v["sessions"]) == 3  # the easy one is listed, not used
     assert 42 * 60 < prog.predict_from_vma(v["vma"], 10000) < 44.5 * 60
-    assert prog.session_vma(s400[:2], 262) is None  # too few reps
+    assert prog.session_vma(_reps(2, 88, 400), 262) is None  # too few reps
+
+
+def test_vma_counts_fast_sessions_whatever_the_heart_rate_says():
+    """A wrist sensor reading 150 bpm on fast reps used to throw the whole session away."""
+    low = [{"date": date(2026, 9, 20), "reps": _reps(12, 84, 400, hr=150.0)}]
+    assert prog.estimate_vma(low, 262, date(2026, 9, 25))["vma"] * 3.6 > 16
+
+
+def test_vma_from_a_long_continuous_effort_but_not_from_sprints_or_easy_runs():
+    day, end = date(2026, 9, 20), date(2026, 9, 25)
+    v = prog.estimate_vma([{"date": day, "reps": [], "records": {"5000": 1230.0}}], 262, end)
+    assert v["sessions"][0]["kind"] == "continu" and 15.4 < v["vma"] * 3.6 < 16
+    assert prog.estimate_vma([{"date": day, "reps": [], "records": {"10000": 3600.0}}], 262, end) is None  # easy run
+    assert prog.estimate_vma([{"date": day, "reps": _reps(4, 60, 400)}], 262, end) is None  # finishing sprints: 4 min in all
+
+
+def test_old_sessions_fade_instead_of_dropping_out():
+    at = lambda d: prog.estimate_vma([{"date": date(2026, 5, 1), "reps": _reps(12, 84, 400)}], 262, d)  # noqa: E731
+    fresh, older = at(date(2026, 6, 1)), at(date(2026, 8, 10))
+    assert 0.96 < older["vma"] / fresh["vma"] < 1 and at(date(2026, 10, 1)) is None
+
+
+def test_little_volume_costs_time_on_long_races_only():
+    assert prog.endurance_correction(20, 5000, 1200) == 1
+    assert prog.endurance_correction(60, 21097, 5600) == 1
+    assert 1.01 < prog.endurance_correction(30, 21097, 5600) < 1.04 < prog.endurance_correction(30, 42195, 11600) < 1.1
 
 
 def test_projection_ignores_noisy_trend_and_never_regresses():

@@ -87,7 +87,7 @@ def alerts(db: DB, s: Settings, today: date | None = None) -> list[dict]:
 
     missed = [p for p in service.plan_view(db, s, back=7, ahead=0) if p["status"] == "manquée"
               and p.get("kind") in ("vma", "seuil", "specifique", "longue_specifique")]
-    if len(missed) >= 2:
+    if len(missed) >= 2 and db.plan_days((today + timedelta(days=1)).isoformat()):  # nothing to say once the plan is over
         out.append(_alert("info", f"{len(missed)} séances de qualité manquées ces 7 derniers jours",
                           "Le plan suppose ces séances ; en rattraper plusieurs d'un coup serait pire que de les laisser.",
                           "Reprogramme au plus une séance (suggestion dans la page Plan), la suite du plan reprend normalement."))

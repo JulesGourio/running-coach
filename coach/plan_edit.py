@@ -14,7 +14,7 @@ from coach.config import Settings
 from coach.db import DB
 from coach.metrics.intervals import flatten_course, is_quality, planned_distance
 from coach.metrics.zones import Athlete
-from coach.text import course_text
+from coach.text import course_text, fday
 from coach.verdict import fpace
 
 
@@ -88,19 +88,21 @@ def _recovery(p: dict) -> tuple[dict, str]:
     return section("recovery", "distance", p["rec"], JOG), f"{int(p['rec'])} m trottés"
 
 
-def default_paces(a: Athlete, vma: float | None, goal_a: float | None = None, goal_b: float | None = None,
+def default_paces(a: Athlete, vma: float | None, goal_s: float | None = None,
                   distance_m: float = 10000) -> dict:
-    """Pace ranges (s/km, fast then slow) for each template, from the athlete's zones and estimated VMA. Goal times
-    (s) are over `distance_m`; without any, race pace is what the VMA predicts over that distance."""
+    """Pace ranges (s/km, fast then slow) for each template, from the athlete's zones and estimated VMA. The goal time
+    (s) is over `distance_m`; without it, race pace is what the VMA predicts over that distance."""
+    from coach import plan_builder as pb
     from coach.metrics.progress import predict_from_vma
     z2 = a.pace_zone_bounds()[1]
-    easy = (5 * round(z2[1] / 5), 5 * round(z2[2] / 5))
+    # the same easy pace as in the plans the app writes
+    easy = pb.easy_pace(vma) if vma else (5 * round(z2[1] / 5), 5 * round(z2[2] / 5))
     thr = a.threshold_pace
     vp = 1000 / vma if vma else thr * 0.88
     km = distance_m / 1000
     now = predict_from_vma(1000 / vp, distance_m) / km
-    goal = (goal_a / km if goal_a else goal_b / km if goal_b else now, goal_b / km if goal_b else goal_a / km if goal_a else now * 1.02)
-    return {"easy": easy, "seuil": (thr - 7, thr + 3), "allure": (round(goal[0]), round(max(goal) + 1)),
+    race = goal_s / km if goal_s else now
+    return {"easy": easy, "seuil": (thr - 7, thr + 3), "allure": (round(race), round(race * 1.02) + 1),
             "vma_short": (round(vp / 1.05) - 4, round(vp / 1.05) + 4),
             "vma_long": (round(vp / 0.98) - 3, round(vp / 0.98) + 3), "strides": strides(easy)}
 
@@ -288,10 +290,12 @@ def _vma_sections(course: dict, threshold_pace: float, keep: tuple[float, float]
 
 def implied_vma(courses: list[dict], threshold_pace: float, keep: tuple[float, float]) -> float | None:
     """VMA (m/s) the plan's VMA sessions were written for: each rep's target pace scaled back by the usual
-    fraction of VMA for its duration; median over the plan."""
+    fraction of VMA for its duration; median over the plan. Fartleks and hills are written slower on purpose."""
     from coach.metrics.progress import rep_vma_fraction
     ests = []
     for c in courses:
+        if re.search("fartlek|c[ôo]te", c.get("courseName") or "", re.I):
+            continue
         for s in _vma_sections(c, threshold_pace, keep):
             mid = (s["intensityValueStart"] + s["intensityValueEnd"]) / 2
             dur = s["targetValue"] * mid / 1000 if s["targetType"] == 1 else s["targetValue"]
@@ -380,8 +384,8 @@ def _clean(msg: str, plan_id: str) -> str:
 
 async def push_changes(s: Settings, db: DB, changes: list[dict], client=None) -> dict:
     """Write the changed days to the in-progress COROS plan, then re-read them into the local database.
-    `client` is an already-open CorosMCP (tests pass a fake); by default a connection is opened."""
-    from coach.sources.coros_mcp import CorosMCP
+    `client` is an already-open COROS client (tests pass a fake); by default a connection is opened."""
+    from coach.sources import coros
     from coach.sync import refresh_plan
 
     plan = json.loads(db.get_meta("plan") or "null")
@@ -422,7 +426,7 @@ async def push_changes(s: Settings, db: DB, changes: list[dict], client=None) ->
         if client is not None:
             msg = await run(client)
         else:
-            async with CorosMCP(s) as c:
+            async with coros.client(s) as c:
                 msg = await run(c)
     except Exception as e:  # noqa: BLE001 - record the failure, then surface it
         for ch in changes:
@@ -451,19 +455,20 @@ def suggestions(db: DB, s: Settings) -> list[dict]:
     qual = [d for d in upcoming if any(is_quality_course(c, a.threshold_pace) for c in day_courses(d))]
     out = []
 
+    vma_now = service.progress(db, s)["vma"].get("retenue")
     r = service.readiness_today(db, s)
     soon = [d for d in qual if d["date"] <= (today + timedelta(days=1)).isoformat()]
     if soon and r["level"] == "rouge":
         d = soon[0]
         easy = build("footing", {"km": max(3, min(7, round(sum(course_km(c) for c in day_courses(d)) * 0.6))),
-                                 "easy": default_paces(a, None)["easy"]})
+                                 "easy": default_paces(a, vma_now)["easy"]})
         easy["courseDescription"] = "Récupération : footing très facile à la place de la séance de qualité."
-        out.append({"title": f"Remplacer la séance du {d['date']} par un footing facile",
+        out.append({"title": f"Remplacer la séance de {fday(d['date'])} par un footing facile",
                     "why": f"Forme du jour rouge ({r['score']}/100) : {' '.join(r['reasons'])}",
                     "changes": [make_change(d, [easy], "Forme basse")]})
     elif soon and r["level"] == "orange":
         d = soon[0]
-        out.append({"title": f"Alléger la séance du {d['date']} (-20 %)",
+        out.append({"title": f"Alléger la séance de {fday(d['date'])} (-20 %)",
                     "why": f"Forme du jour orange ({r['score']}/100) : {' '.join(r['reasons'])}",
                     "changes": [make_change(d, [scale(c, 0.8) for c in day_courses(d)], "Forme moyenne")]})
 
@@ -477,24 +482,23 @@ def suggestions(db: DB, s: Settings) -> list[dict]:
     pr = service.progress(db, s)
     vma = pr["vma"]
     goal = pr["goal"]
-    fast, slow = (goal.pace("a") or goal.pace("b"), goal.pace("b") or goal.pace("a")) if goal else (None, None)
-    keep = (fast - 5, slow + 5) if fast else (0, 0)
+    keep = (goal.pace - 5, goal.pace * 1.02 + 5) if goal and goal.pace else (0, 0)
     vma_days = [d for d in qual if any(any(True for _ in _vma_sections(c, a.threshold_pace, keep)) for c in day_courses(d))]
-    sources = [v for v in (vma.get("fractionnes"), vma.get("cardio"), vma.get("seuil"), vma.get("vo2max")) if v]
+    sources = [v for v in (vma.get("allures"), vma.get("cardio"), vma.get("seuil"), vma.get("vo2max")) if v]
     if not vma.get("test") and len(sources) > 1 and (max(sources) - min(sources)) * 3.6 >= 1.0:
         target = next((d for d in vma_days if d["date"] <= (today + timedelta(days=14)).isoformat()), None)
         if target:
             v = vma["retenue"] or max(sources)
-            test = build("test_vma", {"easy": default_paces(a, None)["easy"],
+            test = build("test_vma", {"easy": default_paces(a, vma_now)["easy"],
                                       "vma_guess": (round(1000 / (v * 1.06)), round(1000 / (v * 0.97)))})
-            out.append({"title": f"Programmer un test VMA le {target['date']} (à la place de la séance VMA)",
+            out.append({"title": f"Programmer un test VMA {fday(target['date'])} (à la place de la séance VMA)",
                         "why": f"Les estimations de ta VMA vont de {_k(min(sources))} à {_k(max(sources))} km/h selon "
                                "la méthode. Un test de 6 minutes tranche, et toutes les allures (plan, prédictions) se recalent dessus.",
                         "changes": [make_change(target, [test], "Test VMA")]})
 
     future_all = [d for d in db.plan_days(today.isoformat()) if not day_is_done(d)]
     implied = implied_vma([c for d in future_all for c in day_courses(d)], a.threshold_pace, keep)
-    if implied and vma.get("retenue") and abs(vma["retenue"] - implied) * 3.6 >= 0.3:
+    if implied and vma.get("retenue") and abs(vma["retenue"] - implied) * 3.6 >= 0.5:  # below, rounding to the second says as much
         ratio = implied / vma["retenue"]
         changes = []
         for d in future_all:
@@ -511,7 +515,10 @@ def suggestions(db: DB, s: Settings) -> list[dict]:
                         "changes": changes})
 
     view = {p["date"]: p for p in service.plan_view(db, s, back=4, ahead=0)}
-    missed = [days[k] for k, p in sorted(view.items()) if p["status"] == "manquée" and k in days
+    began = (service.plan_meta(db) or {}).get("start") or ""
+    # a race is not run again the next day, and what a former plan asked no longer matters
+    missed = [days[k] for k, p in sorted(view.items()) if p["status"] == "manquée" and k in days and k >= began
+              and not any(c["courseName"].startswith("COURSE") for c in day_courses(days[k]))
               and any(is_quality_course(c, a.threshold_pace) for c in day_courses(days[k]))]
     if missed:
         m = missed[-1]
@@ -520,8 +527,8 @@ def suggestions(db: DB, s: Settings) -> list[dict]:
                        and (date.fromisoformat(d["date"]) + timedelta(days=1)).isoformat() not in qual_dates
                        and (date.fromisoformat(d["date"]) - timedelta(days=1)).isoformat() not in qual_dates), None)
         if target:
-            out.append({"title": f"Reprogrammer la séance manquée du {m['date']} au {target['date']}",
-                        "why": f"« {describe(day_courses(m))} » n'a pas été faite ; le {target['date']} est un jour facile "
+            out.append({"title": f"Reprogrammer la séance manquée : {fday(m['date'])} vers {fday(target['date'])}",
+                        "why": f"« {describe(day_courses(m))} » n'a pas été faite ; {fday(target['date'])} est un jour facile "
                                "sans séance dure la veille ni le lendemain.",
                         "changes": [make_change(target, day_courses(m), "Séance manquée reprogrammée")]})
     return out

@@ -2,11 +2,12 @@ import { api } from "../api.js";
 import { gauge, plot } from "../charts.js";
 import * as f from "../format.js";
 import { $, card, empty, html, on, seg, tabs, tiles, top } from "../ui.js";
-import { keep, PERIODS, TABS } from "./load.js";
+import { keep, PERIODS } from "./load.js";
+import { TABS } from "./progress.js";
 
 export default async function (el, { put }) {
   const draw = async () => {
-    const d = await api("recovery?days=" + keep.days), r = d.readiness, days = d.days, has = k => days.filter(x => x[k] !== null).length > 2, head = top("Forme", "", html`${tabs(TABS, "forme/recuperation")}${seg("days", PERIODS, keep.days)}`);
+    const d = await api("recovery?days=" + keep.days), r = d.readiness, days = d.days, has = k => days.filter(x => x[k] !== null).length > 2, head = top("Progrès", "", html`${tabs(TABS, "forme/recuperation")}${seg("days", PERIODS, keep.days)}`);
     if (!has("hrv") && !has("rhr")) { el.innerHTML = html`${head}<div class="grid">${empty("Pas de données de récupération", "La variabilité cardiaque, la FC de repos et le sommeil viennent de la montre portée la nuit. Ils arrivent avec la synchronisation COROS ; les fichiers FIT d'activité ne les contiennent pas.")}</div>`; put(); return; }
     const tone = { vert: ["up", "var(--up)"], orange: ["warn", "var(--warn)"], rouge: ["down", "var(--down)"] }[r.level] || ["", "var(--c6)"], low = d.hrv.last !== null && d.hrv.lo && d.hrv.last < d.hrv.lo, dr = d.rhr.last !== null && d.rhr.base ? d.rhr.last - d.rhr.base : null;
     el.innerHTML = html`${head}<div class="grid">

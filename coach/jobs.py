@@ -30,7 +30,7 @@ def start(athlete: str, name: str, work: Callable[[Callable[[str], None]], objec
             job["result"] = result if isinstance(result, (dict, list, str, int)) else None
             job["status"] = "done"
         except Exception as e:  # noqa: BLE001 - every failure is shown in the app
-            from coach.sources.coros_mcp import NeedsLogin, describe, root_error
+            from coach.sources.coros_base import NeedsLogin, describe, root_error
             job["error"], job["needs_login"] = describe(e), isinstance(root_error(e), NeedsLogin)
             job["status"] = "failed"
     threading.Thread(target=run, name=f"coach-{name}", daemon=True).start()

@@ -1,11 +1,12 @@
 // Frame of the app: navigation, athlete, synchronisation.
-import { api, athlete, follow, run } from "./api.js";
+import { api, athlete, follow } from "./api.js";
 import { $, dialog, empty, html, icon, on, toast } from "./ui.js";
 
-const TABS = [["", "Aujourd'hui", "today"], ["activites", "Activités", "list"], ["forme", "Forme", "form"], ["progres", "Progrès", "up"], ["plan", "Plan", "plan"]];
+const TABS = [["", "Aujourd'hui", "today"], ["plan", "Plan", "plan"], ["objectif", "Objectif", "flag"], ["activites", "Séances", "list"], ["progres", "Progrès", "up"]];
+const UNDER = { forme: "progres", sources: "progres" };  // screens reached from another tab
 const VIEWS = {
   "": "today", activites: "activities", "activites/*": "activity", forme: "load", "forme/recuperation": "recovery", "forme/sommeil": "sleep",
-  progres: "progress", "progres/volume": "volume", plan: "plan", "plan/seances": "library", "plan/nouveau": "generator", "plan/course": "raceday", reglages: "settings",
+  progres: "progress", "progres/volume": "volume", plan: "plan", "plan/seances": "library", "plan/nouveau": "generator", objectif: "goal", "objectif/course": "raceday", reglages: "settings", sources: "sources",
 };
 const main = $("#main"), tools = $("#tools");
 let state = null, visit = 0;
@@ -17,13 +18,13 @@ export async function refreshState() {
 }
 
 function bar() {
-  const root = location.hash.replace(/^#\/?/, "").split("/")[0];
+  const at = location.hash.replace(/^#\/?/, "").split(/[/?]/)[0], root = UNDER[at] || at;
   $("#nav").innerHTML = html`${TABS.map(([h, l, i]) => html`<a href="#/${h}" ${h === root ? html`aria-current="page"` : ""}>${icon(i)}<span>${l}</span></a>`)}`;
   if (!state) return;
   const who = state.athletes.length > 1;
   tools.innerHTML = html`${who ? html`<select class="who" aria-label="Athlète">${state.athletes.map(a => html`<option value="${a.slug}" ${a.slug === athlete.get() ? html`selected` : ""}>${a.name || "Moi"}</option>`)}</select>` : ""}
-    ${state.coros ? html`<button class="ib" data-act="sync" title="Synchroniser avec COROS" aria-label="Synchroniser avec COROS">${icon("sync")}</button>` : ""}
-    <a class="ib" href="#/reglages" title="Réglages" aria-label="Réglages">${icon("gear")}</a>`;
+    ${state.coros ? html`<button class="ib" data-act="sync" title="Synchroniser avec COROS" aria-label="Synchroniser avec COROS">${icon("sync")}<span>Synchroniser</span></button>` : ""}
+    <a class="ib" href="#/reglages" title="Réglages" aria-label="Réglages" ${root === "reglages" ? html`aria-current="page"` : ""}>${icon("gear")}<span>Réglages</span></a>`;
   if (who) $(".who").onchange = e => { athlete.set(e.target.value); if (/^#\/activites\/./.test(location.hash)) location.hash = "#/activites"; else location.reload(); if (location.hash === "#/activites") location.reload(); };
 }
 
@@ -43,10 +44,15 @@ export async function job(start, done = "Terminé.") {
 }
 export const loginBox = () => dialog("Connexion à COROS", html`<p class="lead">La page de connexion de COROS va s'ouvrir dans ton navigateur. Ton mot de passe reste chez COROS : l'app ne garde qu'une autorisation, sur cet ordinateur.</p>
   <footer><button class="btn" data-close>Plus tard</button><button class="btn pri" data-go>Se connecter</button></footer>`, (box, close) => {
-  $("[data-go]", box).onclick = () => { close(); job(() => api("jobs/login", { method: "POST" }), "Compte COROS connecté."); };
+  $("[data-go]", box).onclick = () => { close(); job(() => api("jobs/login", { method: "POST" }), "Compte connecté, séances chargées."); };
 });
 
 on(tools, { sync: () => job(() => api("jobs/sync?days=21", { method: "POST" }), "Données à jour.") });
+
+// COROS is read when the app opens, unless it has just been.
+function autoSync() {
+  if (state.coros && (!state.last_sync || Date.now() - Date.parse(state.last_sync) > 2 * 36e5)) job(() => api("jobs/sync", { method: "POST" }), "Données à jour.");
+}
 
 export async function show() {
   const parts = decodeURIComponent(location.hash.replace(/^#\/?/, "")).split("?")[0].split("/"), key = parts.join("/"), n = ++visit;
@@ -58,11 +64,13 @@ export async function show() {
   // the old screen stays until the new one is ready, unless that takes long
   const later = setTimeout(() => n === visit && main.replaceChildren(el), 250);
   try {
-    if (!state) await refreshState();
+    if (!state) { await refreshState(); autoSync(); }
     const view = (await import(`./views/${name}.js`)).default;
     const put = () => { clearTimeout(later); if (n === visit && el.parentNode !== main) { main.replaceChildren(el); window.scrollTo(0, 0); } };
     await view(el, { arg: parts[1], state, put });
     put();
+    const tab = $(".top .seg [aria-current]", el), bar = tab?.parentNode;  // on a phone the current tab can be out of sight
+    if (bar) bar.scrollLeft = tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
   } catch (e) {
     clearTimeout(later);
     if (n !== visit) return;
@@ -73,7 +81,7 @@ export async function show() {
   }
 }
 
-export const nodata = () => empty("Pas encore de séance", "Connecte ton compte COROS ou importe des fichiers FIT : toutes les montres savent les exporter (Garmin, Suunto, Polar, Wahoo, Coros…).",
+export const nodata = () => state.coros ? empty("Tes séances arrivent", "Ton compte COROS est connecté : le chargement se fait tout seul, cet écran se remplira à la fin.") : empty("Pas encore de séance", "Connecte ton compte COROS ou importe des fichiers FIT : toutes les montres savent les exporter (Garmin, Suunto, Polar, Wahoo, Coros…).",
   html`<a class="btn pri" href="#/reglages">Ajouter mes séances</a>`);
 
 window.addEventListener("hashchange", () => { $("#dialog").close(); show(); });

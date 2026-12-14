@@ -1,7 +1,16 @@
 """Human-readable French descriptions of COROS workouts."""
 from __future__ import annotations
 
+from datetime import date
+
 from coach.verdict import fpace
+
+
+def fday(d: str) -> str:
+    """2026-12-17 -> jeudi 17 décembre."""
+    x = date.fromisoformat(d)
+    return (f"{('lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche')[x.weekday()]} {x.day} "
+            + ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")[x.month - 1])
 
 
 def fdist(m: float) -> str:

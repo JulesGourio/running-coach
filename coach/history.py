@@ -97,23 +97,32 @@ RECORD_NAMES = {"400": "400 m", "1000": "1 km", "1609": "1 mile", "3000": "3 km"
                 "15000": "15 km", "21097": "Semi-marathon", "30000": "30 km", "42195": "Marathon"}
 
 
-def personal_records(db: DB) -> tuple[list[dict], int, int]:
-    """Fastest time over each distance anywhere in a run (continuous stream, like Strava/COROS best efforts),
-    over every run with a FIT file — road, track and treadmill (trail excluded: downhill stretches aren't records).
-    Returns (records, runs with detail, runs in total)."""
-    an = db.analyses()
-    runs = db.activities()
-    best: dict[str, dict] = {}
-    n_fit = 0
-    for a in runs:
-        m = (an.get(a["label_id"]) or {}).get("metrics") or {}
-        if not m:
+def best_times(db: DB, since: str | None = None, until: str | None = None) -> dict[int, dict]:
+    """Fastest time over each distance, by metres: anywhere in the runs read second by second (FIT file), and the mean
+    pace of the whole run for those whose detail isn't there yet (`approx`: the real best is at least that good).
+    Trails are left out: a downhill stretch isn't a record."""
+    an, best = db.analyses(), {}
+    for x in db.activities(since, until):
+        if x.get("sport_type") == 102:
             continue
-        n_fit += 1
-        if a.get("sport_type") == 102:
+        m = (an.get(x["label_id"]) or {}).get("metrics")
+        if m:
+            found = {int(k): t for k, t in (m.get("records") or {}).items()}
+        elif x.get("avg_pace") and x.get("distance_km") and x["avg_pace"] > 160:
+            found = {int(k): x["avg_pace"] * int(k) / 1000 for k in RECORD_NAMES if 3000 <= int(k) <= x["distance_km"] * 1000}
+        else:
             continue
-        for k, t_ in (m.get("records") or {}).items():
-            if k not in best or t_ < best[k]["time"]:
-                best[k] = {"distance": RECORD_NAMES.get(k, k), "meters": int(k), "time": t_, "date": a["date"],
-                           "name": a.get("name"), "run_km": a.get("distance_km")}
-    return sorted(best.values(), key=lambda r: r["meters"]), n_fit, len(runs)
+        for k, t in found.items():
+            if k not in best or t < best[k]["time"]:
+                best[k] = {"time": t, "date": x["date"], "label_id": x["label_id"], "approx": not m}
+    return best
+
+
+def personal_records(db: DB, since: str | None = None) -> list[dict]:
+    return [{"distance": RECORD_NAMES.get(str(m), str(m)), "meters": m, **r} for m, r in sorted(best_times(db, since).items())]
+
+
+def coverage(db: DB) -> dict:
+    """How many runs were read second by second: records can only be exact on those."""
+    an, runs = db.analyses(), db.activities()
+    return {"detailed": sum(1 for x in runs if x["label_id"] in an), "runs": len(runs)}

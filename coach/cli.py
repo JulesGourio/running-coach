@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from coach.athletes import MAIN, UnknownAthlete, create, listing, open_athlete
-from coach.sources.coros_mcp import CorosMCP, describe
+from coach.sources import coros
+from coach.sources.coros_base import describe
 
 
 def _db():
@@ -17,7 +18,7 @@ def _db():
 
 async def _probe(interactive: bool) -> None:
     s, _ = open_athlete()
-    async with CorosMCP(s, interactive=interactive) as c:
+    async with coros.client(s, interactive=interactive) as c:
         names = await c.tool_names()
     print(f"Connexion COROS officielle OK : {len(names)} outils disponibles.")
     print(", ".join(sorted(names)))
@@ -112,6 +113,22 @@ def cmd_app(ns: argparse.Namespace) -> None:
     uvicorn.run("coach.api:app", host="127.0.0.1", port=ns.port, log_level="warning")
 
 
+def cmd_export(ns: argparse.Namespace) -> None:
+    from coach.transfer import export_archive
+    r = export_archive(Path(ns.file))
+    print(f"{r['file']} : {r['athletes']} athlète(s), {r['activities']} séances, {r['fit']} fichiers FIT.")
+    print("Copie-le sur le téléphone, puis Réglages → Importer une archive.")
+
+
+def cmd_import_archive(ns: argparse.Namespace) -> None:
+    from coach.transfer import import_archive
+    try:
+        r = import_archive(Path(ns.file))
+    except (ValueError, OSError) as e:
+        sys.exit(f"Import impossible : {e}")
+    print(f"{r['athletes']} athlète(s), {r['activities']} séances, {r['fit']} fichiers FIT. Les anciennes bases sont gardées à côté.")
+
+
 def cmd_athletes(ns: argparse.Namespace) -> None:
     if ns.add:
         print(f"Athlète créé : {create(ns.add)}")
@@ -153,6 +170,12 @@ def main() -> None:
         dp.add_argument("--port", type=int, default=8501)
         dp.add_argument("--no-browser", action="store_true", help="N'ouvre pas le navigateur")
         dp.set_defaults(fn=cmd_app)
+    ep = sub.add_parser("export", help="Écrit toutes les données dans une archive, pour le téléphone")
+    ep.add_argument("file", nargs="?", default="carnet-de-course.zip")
+    ep.set_defaults(fn=cmd_export)
+    ia = sub.add_parser("import-archive", help="Remplace les données par celles d'une archive (venue du téléphone)")
+    ia.add_argument("file")
+    ia.set_defaults(fn=cmd_import_archive)
     at = sub.add_parser("athletes", help="Liste les athlètes, ou en ajoute un")
     at.add_argument("--add", metavar="PRÉNOM")
     at.set_defaults(fn=cmd_athletes)

@@ -15,7 +15,8 @@ from coach.db import DB
 from coach.fit import read_fit
 from coach.metrics.session import compute_session_metrics, effort_factor, grade_series
 from coach.service import athlete
-from coach.sources.coros_mcp import CorosError, CorosMCP
+from coach.sources import coros
+from coach.sources.coros_base import CorosError, CorosTools
 from coach.sources.coros_web import CorosWeb
 from coach.verdict import judge
 
@@ -31,7 +32,7 @@ async def sync_mcp(s: Settings, db: DB, days: int = 30, max_fit: int = 15, inter
     today = date.today()
     start = today - timedelta(days=days)
     stats = {"activities": 0, "fit": 0, "fit_errors": 0}
-    async with CorosMCP(s, interactive=interactive) as c:
+    async with coros.client(s, interactive=interactive) as c:
         for a in await c.sport_records(ymd(start), ymd(today), all_sports=True):
             db.upsert_activity({**a, "source": "coros"})
             stats["activities"] += 1
@@ -57,7 +58,7 @@ async def sync_mcp(s: Settings, db: DB, days: int = 30, max_fit: int = 15, inter
     return stats
 
 
-async def fetch_sleep(c: CorosMCP, db: DB, start: date, end: date) -> int:
+async def fetch_sleep(c: CorosTools, db: DB, start: date, end: date) -> int:
     """Nightly sleep detail (phases, naps, bed/wake times), in 30-day windows."""
     n, a = 0, start
     while a <= end:
@@ -71,25 +72,27 @@ async def fetch_sleep(c: CorosMCP, db: DB, start: date, end: date) -> int:
 
 async def sync_history(s: Settings, db: DB, days: int = 365, log: Log = print) -> dict:
     """Long history without FIT downloads (COROS limits those per day): activity summaries (date, type, distance,
-    time, pace, HR) and nightly sleep, back `days` days. FIT files keep coming with the regular syncs."""
-    today = date.today()
-    start = today - timedelta(days=days)
-    n_act = 0
-    async with CorosMCP(s) as c:
-        a = start
-        while a <= today:
-            b = min(a + timedelta(days=59), today)  # 60-day windows: COROS returns at most 200 records per call
-            for r in await c.sport_records(ymd(a), ymd(b), all_sports=True):
+    time, pace, HR) and nightly sleep. Goes back in time, up to `days` days, and stops after two empty years. FIT files
+    keep coming with the regular syncs, most recent first."""
+    b = date.today()
+    start = b - timedelta(days=days)
+    n_act = n_sleep = empty = 0
+    async with coros.client(s) as c:
+        while b >= start and empty < 13:
+            a = max(b - timedelta(days=59), start)  # 60-day windows: COROS returns at most 200 records per call
+            rows = await c.sport_records(ymd(a), ymd(b), all_sports=True)
+            for r in rows:
                 db.upsert_activity({**r, "source": "coros"})
-                n_act += 1
-            a = b + timedelta(days=1)
-        n_sleep = await fetch_sleep(c, db, start, today)
+            nights = await fetch_sleep(c, db, a, b)
+            n_act, n_sleep, empty = n_act + len(rows), n_sleep + nights, 0 if rows or nights else empty + 1
+            log(f"Séances passées, jusqu'en {a:%m/%Y} : {n_act} trouvées.")
+            b = a - timedelta(days=1)
     db.set_meta("history_since", start.isoformat())
-    log(f"Historique COROS sur {days} jours : {n_act} séances, {n_sleep} nuits.")
+    log(f"Historique COROS : {n_act} séances, {n_sleep} nuits.")
     return {"activities": n_act, "sleep": n_sleep}
 
 
-async def refresh_plan(c: CorosMCP, db: DB, start: date | None = None, end: date | None = None) -> dict | None:
+async def refresh_plan(c: CorosTools, db: DB, start: date | None = None, end: date | None = None) -> dict | None:
     """Store the in-progress plan (the whole plan by default) locally, in 28-day windows (the COROS maximum). A plan
     followed from the app only (no watch) is left alone."""
     if (json.loads(db.get_meta("plan") or "null") or {}).get("source") == "local":
@@ -127,9 +130,12 @@ def sync_web(s: Settings, db: DB, days: int = 30, max_fit: int = 15, log: Log = 
 
 
 async def _download_missing(db: DB, s: Settings, max_fit: int, download, log: Log) -> tuple[int, int]:
-    # running first (it drives every analysis), then the other sports; COROS allows 50 FIT files a day
-    todo = ([a for a in db.activities() if not a["fit_path"] and a["sport_type"]]
-            + [a for a in db.activities(sports="other") if not a["fit_path"] and a["sport_type"]])[:max_fit]
+    # COROS allows 50 FIT files a day, so the most telling ones first: runs of the last three months (they drive every
+    # analysis), then the older ones from the fastest (that is where records are), then the other sports
+    recent = (date.today() - timedelta(days=92)).isoformat()
+    runs = sorted((a for a in db.activities() if not a["fit_path"] and a["sport_type"]),
+                  key=lambda a: (a["date"] < recent, a.get("avg_pace") or 999 if a["date"] < recent else 0))
+    todo = (runs + [a for a in db.activities(sports="other") if not a["fit_path"] and a["sport_type"]])[:max_fit]
     ok = err = 0
     for a in todo:
         dest = s.fit_dir / f"{a['label_id']}.fit"
@@ -159,15 +165,19 @@ async def _download_missing(db: DB, s: Settings, max_fit: int, download, log: Lo
     return ok, err
 
 
+ANALYSIS = 5
+
+
 def _profile_key(a) -> str:
     return hashlib.sha1(json.dumps(a.__dict__, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def estimate_heart_rates(db: DB, days: int = 120) -> dict:
     """HR max: second highest per-activity 99.5th percentile (ignores a single sensor spike).
-    LTHR: best 20-minute average HR while running, the classic field-test proxy for threshold HR.
+    LTHR: best 20-minute average HR while running, the classic field-test proxy for threshold HR (second best session too:
+    a wrist sensor locked on the cadence reads 10 beats too high for a whole run).
     Threshold pace, for athletes without a watch that gives one: effort speed of each run brought to LTHR along the
-    heart-rate reserve (median of the five best runs), never slower than 95 % of the best 20-minute speed."""
+    heart-rate reserve (median of the runs), never slower than 95 % of the best 20-minute speed."""
     since = (date.today() - timedelta(days=days)).isoformat()
     peaks, best20, steady, fast20 = [], [], [], []
     for a in db.activities(since):
@@ -192,12 +202,13 @@ def estimate_heart_rates(db: DB, days: int = 120) -> dict:
         peaks.sort(reverse=True)
         out["hr_max"] = round(peaks[1] if len(peaks) > 2 else peaks[0])
     if best20:
-        out["lthr"] = round(max(best20))
+        best20.sort(reverse=True)
+        out["lthr"] = round(best20[1] if len(best20) > 2 else best20[0])
         out["hr_max"] = max(out.get("hr_max", 0), round(out["lthr"] / 0.95))
     if fast20:
         rhr = [d["rhr"] for d in db.daily(since) if d.get("rhr")]
         rest, lthr = float(np.median(rhr)) if rhr else 55.0, out.get("lthr")
-        at_lthr = sorted((v * (lthr - rest) / (h - rest) for v, h in steady if h > rest + 40), reverse=True)[:5] if lthr else []
+        at_lthr = sorted((v * (lthr - rest) / (h - rest) for v, h in steady if h > rest + 40)) if lthr else []
         speed = max(float(np.median(at_lthr)) if at_lthr else 0.0, 0.95 * max(fast20))
         if speed > 1.2:
             out["threshold_pace"] = round(1000 / speed)
@@ -218,6 +229,8 @@ def other_sport_verdict(act: dict, m: dict) -> dict:
 def analyze(s: Settings, db: DB, force: bool = False, log: Log = print) -> int:
     done = db.analyses()
     pending = [x for x in db.activities() if x["fit_path"] and x["label_id"] not in done]
+    if db.get_meta("analysis") != str(ANALYSIS):
+        force = True
     if force or pending or db.get_meta("hr_est") is None:
         est = estimate_heart_rates(db)
         if est:
@@ -247,5 +260,9 @@ def analyze(s: Settings, db: DB, force: bool = False, log: Log = print) -> int:
         v = judge(m, a, course, fit.records, fit.laps, act.get("sport_type"))
         db.save_analysis(act["label_id"], m, v)
         n += 1
+    db.set_meta("analysis", str(ANALYSIS))
+    if n:  # last week's report quotes these analyses
+        from coach import report
+        report.forget_last_week(db)
     log(f"{n} séance{'s' if n > 1 else ''} analysée{'s' if n > 1 else ''}.")
     return n

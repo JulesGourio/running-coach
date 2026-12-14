@@ -134,7 +134,7 @@ def enregistrer_verdict(label_id: str, texte: str, note: float | None = None) ->
 async def synchroniser(jours: int = 14) -> str:
     """Récupère les dernières données COROS (connexion faite au préalable avec `uv run coach login`)
     et analyse les nouvelles séances."""
-    from coach.sources.coros_mcp import describe
+    from coach.sources.coros_base import describe
     from coach.sync import analyze, sync_mcp
     s, db = _ctx()
     logs: list[str] = []

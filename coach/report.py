@@ -91,8 +91,8 @@ def build(db: DB, s: Settings, week_start: date) -> dict:
     # summary and proposals
     lines, props = [], []
     if n_planned:
-        lines.append(f"{n_done} séance{'s' if n_done > 1 else ''} sur {n_planned} prévues, {_n(km_done)} km pour "
-                     f"{_n(km_planned, 0)} km prévus.")
+        lines.append(f"{len(done)} sortie{'s' if len(done) > 1 else ''} et {_n(km_done)} km, pour {n_planned} séances et {_n(km_planned, 0)} km prévus"
+                     + (f" ({n_done} le jour prévu)." if n_done < len(done) else "."))
     else:
         lines.append(f"{len(done)} sortie{'s' if len(done) > 1 else ''}, {_n(km_done)} km (pas de plan cette semaine).")
     if km_prev:
@@ -102,7 +102,7 @@ def build(db: DB, s: Settings, week_start: date) -> dict:
         h = sum((o["duration_s"] or 0) for o in others) / 3600
         lines.append(f"En plus : {len(others)} activité{'s' if len(others) > 1 else ''} d'autres sports ({_n(h)} h).")
     if key:
-        lines.append("Séances clés : " + " ; ".join(f"{x['headline']}" + (f" ({x['findings'][0].rstrip('.')})" if x.get("findings") else "") for x in key) + ".")
+        lines.append("Séances clés : " + " ; ".join(x["headline"] for x in key) + ".")
     if sleep_avg:
         lines.append(f"Sommeil : {_n(sleep_avg / 60)} h par jour en moyenne, {short} nuit{'s' if short > 1 else ''} sous {al._hm(sleep_low)}"
                      + (f", {naps} sieste{'s' if naps > 1 else ''}." if naps else "."))
@@ -144,6 +144,13 @@ def ensure_last_week(db: DB, s: Settings, today: date | None = None) -> dict:
         items[ws.isoformat()] = build(db, s, ws)
         db.set_meta("weekly_reports", json.dumps(items))
     return items[ws.isoformat()]
+
+
+def forget_last_week(db: DB) -> None:
+    """Written again the next time it is asked for: the analyses it was built on have changed."""
+    items = reports(db)
+    if items.pop(last_complete_week(date.today()).isoformat(), None):
+        db.set_meta("weekly_reports", json.dumps(items))
 
 
 def regenerate(db: DB, s: Settings, week_start: date) -> dict:

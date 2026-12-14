@@ -19,8 +19,10 @@ from coach.config import Settings
 from coach.db import DB
 from coach.metrics import progress as prog
 from coach.metrics import sleep as sl
-from coach.text import course_text
-from coach.verdict import TYPE_FR, classify, hard_segments
+from coach.metrics.intervals import flatten_course
+from coach.sources import coros
+from coach.text import course_text, section_text
+from coach.verdict import TYPE_FR, classify, main_work
 
 RUN = (100, 101, 102, 103, None)
 HARD = ("VMA", "Seuil", "Allure", "Tempo", "Fartlek", "Côtes", "Course", "Sortie longue avec")
@@ -45,15 +47,8 @@ def state(db: DB, s: Settings) -> dict:
     plan = service.plan_meta(db)
     has = bool(db.activities(sports="all"))
     return {"athlete": {"slug": s.athlete, "name": p.name}, "athletes": athletes.listing(), "has_data": has,
-            "last_sync": db.get_meta("last_sync"), "coros": _coros_connected(s), "pending": len(pending(db)),
+            "last_sync": db.get_meta("last_sync"), "coros": coros.connected(s), "pending": len(pending(db)),
             "plan": {"name": plan.get("name"), "local": plan_edit.is_local(plan)} if plan else None}
-
-
-def _coros_connected(s: Settings) -> bool:
-    try:
-        return bool(json.loads(s.token_path.read_text()).get("tokens"))
-    except (OSError, ValueError):
-        return False
 
 
 # ---- today ------------------------------------------------------------------------------------------------
@@ -73,9 +68,28 @@ def _course_label(course: dict, a) -> str:
     return TYPE_FR.get(k, k)
 
 
+def _steps(course: dict, thr: float) -> list[dict]:
+    """The session as a drawing: each step with its seconds and its effort, from 0 (standing) to 1 (faster than VMA)."""
+    out = []
+    for st in flatten_course(course):
+        pace = (st.pace_lo + st.pace_hi) / 2 if st.pace_lo and st.pace_hi else None
+        v = st.target_value or 0
+        sec = v if st.target_type == 2 else v / 1000 * (pace or thr * 1.5) if st.target_type == 1 else 60
+        effort = min(1.0, max(0.2, 0.3 + 0.55 * (thr * 1.35 - pace) / (thr * 0.35))) if pace else 0.15
+        out.append({"k": st.kind, "s": round(sec), "e": round(effort, 2)})
+    return out
+
+
 def _courses(cs: list[dict], a) -> list[dict]:
-    return [{"name": c["courseName"], "text": course_text(c), "description": c.get("courseDescription"),
-             "km": plan_edit.course_km(c), "kind": _course_label(c, a)} for c in cs if c.get("sportType") != 4]
+    out = []
+    for c in cs:
+        if c.get("sportType") == 4:
+            continue
+        steps = _steps(c, a.threshold_pace)
+        out.append({"name": c["courseName"], "text": course_text(c), "description": c.get("courseDescription"),
+                    "km": plan_edit.course_km(c), "kind": _course_label(c, a), "steps": steps, "minutes": round(sum(x["s"] for x in steps) / 60),
+                    "lines": [section_text(x) for x in c.get("sections") or []], "race": c["courseName"].startswith("COURSE")})
+    return out
 
 
 def _done(row: dict) -> dict:
@@ -109,10 +123,23 @@ def week(db: DB, s: Settings, monday: date, waiting: dict | None = None) -> dict
                      "pending": d in waiting, "editable": row is not None and d >= today and not done})
     return {"start": monday.isoformat(), "end": end.isoformat(), "days": days,
             "planned_km": sum(d["planned_km"] for d in days), "done_km": sum(d["done_km"] for d in days),
-            "n_planned": sum(1 for d in days if d["planned"]), "n_done": sum(1 for d in days if d["status"] == "faite"),
+            "n_planned": sum(1 for d in days if d["planned"]), "n_done": sum(1 for d in days if d["status"] == "faite"), "n_runs": sum(1 for d in days for x in d["done"] if x["run"]),
             "n_quality": sum(1 for d in days if d["quality"]),
             "hours": sum((x["duration_s"] or 0) for d in days for x in d["done"]) / 3600,
             "load": sum((x["load"] or 0) for d in days for x in d["done"])}
+
+
+def odds(proj: dict | None) -> list[list[float]]:
+    """Chances of each time around the projection: the screen shows them while the athlete picks a time."""
+    if not proj:
+        return []
+    p, step = proj["projected"], max(5, round(proj["projected"] * 0.004))
+    return [[t, round(prog.prob_under(t, proj), 3)] for t in range(round(p * 0.8), round(p * 1.25), step)]
+
+
+def estimate(db: DB, s: Settings, distance_m: float, ascent_m: float = 0, day: str | None = None) -> dict:
+    r = service.estimate_over(db, s, distance_m, ascent_m, day)
+    return {**r, "odds": odds(r["projection"])}
 
 
 def goal_card(db: DB, s: Settings, pr: dict) -> dict | None:
@@ -122,7 +149,8 @@ def goal_card(db: DB, s: Settings, pr: dict) -> dict | None:
     out = {**g.__dict__, "kind_fr": gl.KINDS[g.kind], "is_race": g.is_race,
            "days_left": (g.day - date.today()).days if g.day else None}
     if g.is_race and pr["goal"] and pr["goal"].id == g.id:
-        out |= {"estimate": pr["estimate"], "projection": pr["projection"], "probabilities": pr["probabilities"]}
+        proj = pr["projection"]
+        out |= {"estimate": pr["estimate"], "projection": proj, "chance": pr["chance"], "odds": odds(proj)}
     elif not g.is_race:
         out["progress"] = gl.progress(db, g, pr["vma"].get("retenue"))
     return out
@@ -135,7 +163,7 @@ def race_result(db: DB, s: Settings) -> dict | None:
     g, t = r["goal"], r["time_s"]
     return {"goal": g.__dict__, "time_s": t, "label_id": r["label_id"], "measured": r["measured"],
             "pace": t / (g.distance_m / 1000) if t else None,
-            "reached": "A" if t and g.target_a and t <= g.target_a else "B" if t and g.target_b and t <= g.target_b else None}
+            "target_s": g.target_s, "reached": t <= g.target_s if t and g.target_s else None}
 
 
 def load_now(db: DB, s: Settings, lm: dict | None = None) -> dict:
@@ -226,12 +254,12 @@ def activity(db: DB, s: Settings, label_id: str) -> dict | None:
             if x["kind_fr"] != kind:
                 continue
             mx = (ans.get(x["label_id"]) or {}).get("metrics") or {}
-            reps = [g["avg_pace"] for g in hard_segments(mx, a) if g["duration_s"] >= 40]
+            reps = [g["avg_pace"] for g in main_work(mx, a)]
             same.append({"label_id": x["label_id"], "date": x["date"], "structure": x.get("structure") or "", "km": x["distance_km"],
                          "pace": x["avg_pace"] or mx.get("avg_pace"), "hr": x["avg_hr"] or mx.get("avg_hr"), "ef": x.get("ef"),
                          "reps": statistics.median(reps) if reps else None})
     before = [x for x in same if x["date"] < act["date"]][:12]
-    segments = [{"from": g["start_idx"], "to": g["end_idx"]} for g in hard_segments(m, a)] if kind and kind.startswith(HARD) else []
+    segments = [{"from": g["start_idx"], "to": g["end_idx"]} for g in main_work(m, a)] if kind and kind.startswith(HARD) else []
     rec = d.get("records")
     if rec is not None and len(rec):
         km = (rec["distance"] / 1000).to_numpy()
@@ -330,17 +358,6 @@ CURVE = [(400, "400 m"), (1000, "1 km"), (1609, "1 mile"), (3000, "3 km"), (5000
          (21097, "Semi"), (30000, "30 km"), (42195, "Marathon")]
 
 
-def _best_curve(db: DB, since: str | None, until: str | None = None) -> dict[int, dict]:
-    an, best = db.analyses(), {}
-    for x in db.activities(since, until):
-        if x.get("sport_type") == 102:  # trail: downhill stretches aren't records
-            continue
-        for k, t in (((an.get(x["label_id"]) or {}).get("metrics") or {}).get("records") or {}).items():
-            if int(k) not in best or t < best[int(k)]["time"]:
-                best[int(k)] = {"time": t, "date": x["date"], "label_id": x["label_id"]}
-    return best
-
-
 def training_paces(a, vma: float, goal: gl.Goal | None, estimate: float | None, distance_m: float) -> list[dict]:
     vp, (easy_fast, easy_slow) = 1000 / vma, pb.easy_pace(vma)
     rows = [("Endurance", easy_fast, easy_slow, "64-72 % VMA, tu peux parler"),
@@ -349,8 +366,8 @@ def training_paces(a, vma: float, goal: gl.Goal | None, estimate: float | None, 
             ("VMA courte", vp / 1.07, vp / 1.03, "200 à 400 m, 30/30")]
     if estimate:
         rows.insert(2, (f"Allure {gl.distance_label(distance_m)}", estimate / (distance_m / 1000), None, "ton niveau du moment"))
-    if goal and (goal.target_a or goal.target_b):
-        rows.insert(3, ("Allure objectif", goal.pace("a") or goal.pace("b"), goal.pace("b") if goal.target_a else None, goal.label))
+    if goal and goal.pace:
+        rows.insert(3, ("Allure visée", goal.pace, None, goal.label))
     return [{"name": n, "fast": f, "slow": sl_, "hint": h} for n, f, sl_, h in rows]
 
 
@@ -371,20 +388,20 @@ def progress(db: DB, s: Settings) -> dict:
             durability.append({"date": x["date"], "label_id": x["label_id"], "pct": dec, "minutes": m["moving_s"] / 60, "kind": kind})
     for _, r in pr["pace_at_hr"].iterrows():
         eff.append({"date": r["date"].date().isoformat(), "pace": float(r["pace_at_hr"]), "hr": float(r["avg_hr"])})
-    ever, recent = _best_curve(db, None), _best_curve(db, (d - timedelta(days=90)).isoformat())
-    before = _best_curve(db, (d - timedelta(days=455)).isoformat(), (d - timedelta(days=365)).isoformat())
+    ever, recent = hist.best_times(db), hist.best_times(db, (d - timedelta(days=90)).isoformat())
+    before = hist.best_times(db, (d - timedelta(days=455)).isoformat(), (d - timedelta(days=365)).isoformat())
     curve = [{"meters": m, "name": n, "ever": ever.get(m), "recent": recent.get(m), "last_year": before.get(m)} for m, n in CURVE if m in ever]
     track = service.goal_track(db, s, pr)
     goal = pr["goal"]
     return {"goal": {**goal.__dict__, "days_left": (goal.day - d).days} if goal else None, "distance_m": pr["distance_m"],
             "distance": gl.distance_label(pr["distance_m"]), "vma": {**vma, "tests": service.vma_tests(db)}, "estimate": pr["estimate"],
-            "methods": pr["predictions"], "projection": pr["projection"], "probabilities": pr["probabilities"],
+            "methods": pr["predictions"], "projection": pr["projection"], "chance": pr["chance"],
             "series": [{"date": x.isoformat(), "time": t} for x, t in pr["prediction_series"]], "track": track,
             "predictions": service.predictions_all(db, s, pr), "fitness": [{k: f[k] for k in ("date", "vo2max", "threshold")} for f in db.fitness()],
             "paces": training_paces(a, vma["retenue"], goal, pr["estimate"], pr["distance_m"]) if vma.get("retenue") else [],
             "reps": [r for r in pr["rep_trend"] if not r["category"].startswith("Sortie longue")], "ref_hr": pr["ref_hr"],
             "efficiency": eff, "durability": durability, "cadence": cadence, "curve": curve,
-            "n_detail": sum(1 for x in db.activities() if x["label_id"] in an), "n_runs": len(db.activities())}
+            "coverage": hist.coverage(db), "correction": pr["correction"], "endurance": pr["endurance"]}
 
 
 def volume(db: DB, s: Settings, period: str = "1a", sport: str = "run") -> dict:
@@ -420,7 +437,8 @@ def volume(db: DB, s: Settings, period: str = "1a", sport: str = "run") -> dict:
     while wk in weeks_run:
         streak, wk = streak + 1, wk - timedelta(weeks=1)
     rec = hist.records(df)
-    prs, _, _ = hist.personal_records(db)
+    prs = hist.personal_records(db)
+    year = {r["meters"]: r for r in hist.personal_records(db, f"{d.year}-01-01")}
     tracks = [x["track"] for x in (_thumb(r, db, 60) for r in service.sessions(db, (d - start).days, sports=sport)) if len(x["track"]) > 5][:400]
     return {"start": start.isoformat(), "first": first.isoformat(), "freq": freq, "unit": "km" if sport == "run" else "h",
             "now": {k: v for k, v in cur.items() if k != "longest"}, "previous": {k: v for k, v in prev.items() if k != "longest"} if prev else None,
@@ -431,7 +449,7 @@ def volume(db: DB, s: Settings, period: str = "1a", sport: str = "run") -> dict:
                         "best_week": {"date": rec["best_week"][0].isoformat(), "km": rec["best_week"][1]},
                         "best_month": {"date": rec["best_month"][0].isoformat(), "km": rec["best_month"][1]},
                         "total_km": rec["total_km"], "total": rec["total_sessions"]},
-            "prs": prs, "by_sport": [{"sport": k, "n": int(len(g)), "hours": float(g["hours"].sum()), "km": float(g["distance_km"].sum())}
+            "prs": [{**p, "year": year.get(p["meters"])} for p in prs], "coverage": hist.coverage(db), "by_sport": [{"sport": k, "n": int(len(g)), "hours": float(g["hours"].sum()), "km": float(g["distance_km"].sum())}
                                      for k, g in w.groupby("sport")] if sport != "run" else None, "tracks": tracks}
 
 
@@ -457,16 +475,19 @@ def draft_row(x: dict) -> dict:
 def plan(db: DB, s: Settings, monday: date | None = None) -> dict:
     meta, waiting, d = service.plan_meta(db), pending(db), date.today()
     cur = _monday(d)
-    out = {"plan": None, "today": d.isoformat(), "drafts": [draft_row(x) for x in pb.drafts(db)], "coros": _coros_connected(s),
+    out = {"plan": None, "today": d.isoformat(), "drafts": [draft_row(x) for x in pb.drafts(db)], "coros": coros.connected(s),
            "pending": [{"date": k, "before": plan_edit.describe(v["before"]), "after": plan_edit.describe(v["after"]), "reason": v["reason"]}
                        for k, v in sorted(waiting.items())]}
     first = cur - timedelta(weeks=8)
     last = cur + timedelta(weeks=2)
     if meta:
         out["plan"] = {"name": meta["name"], "start": meta["start"], "end": meta["end"], "local": plan_edit.is_local(meta),
+                       "over": meta["end"] < d.isoformat(),
                        "phases": [{k: p.get(k) for k in ("name", "start", "end", "weeks")} for p in meta["phases"]]}
         first = min(first, _monday(date.fromisoformat(meta["start"])) - timedelta(weeks=2))
         last = max(cur, _monday(date.fromisoformat(meta["end"])))
+        from coach import plan_ops
+        out |= plan_ops.usual_days(db, s)
         out["suggestions"] = [{"title": x["title"], "why": x["why"], "days": len(x["changes"])} for x in plan_edit.suggestions(db, s)]
     done: dict[date, float] = {}
     for x in db.activities(first.isoformat()):
@@ -482,6 +503,18 @@ def plan(db: DB, s: Settings, monday: date | None = None) -> dict:
         weeks.append({"start": k.isoformat(), "done": done.get(k, 0), "planned": planned.get(k), "phase": phase, "current": k == cur})
         k += timedelta(weeks=1)
     out["weeks"] = weeks
+    if meta and not out["plan"]["over"]:
+        # the whole plan, week by week: one look says what was done and what comes
+        k, out["calendar"] = _monday(date.fromisoformat(meta["start"])), []
+        while k <= last:
+            w = week(db, s, k, waiting)
+            w |= {"no": len(out["calendar"]) + 1, "current": k == cur, "past": k < cur,
+                  "phase": next((p["name"] for p in meta["phases"] if p.get("start") and p["start"] <= k.isoformat() <= (p.get("end") or "9999")), None)}
+            out["calendar"].append(w)
+            k += timedelta(weeks=1)
+        due = [x for w in out["calendar"] for x in w["days"] if x["planned"] and (x["date"] < d.isoformat() or x["status"] == "faite")]
+        out["follow"] = {"due": len(due), "done": sum(x["status"] == "faite" for x in due), "km": sum(w["done_km"] for w in out["calendar"]),
+                         "km_due": sum(x["planned_km"] for x in due), "sessions": sum(w["n_planned"] for w in out["calendar"])}
     out["week"] = week(db, s, min(max(monday or cur, first), last), waiting)
     out["history"] = [{"at": h["created_at"], "date": h["date"], "before": plan_edit.describe(h["before"]), "after": plan_edit.describe(h["after"]),
                        "reason": h["reason"], "status": h["status"]} for h in db.plan_changes(30)]
@@ -490,15 +523,31 @@ def plan(db: DB, s: Settings, monday: date | None = None) -> dict:
 
 # ---- settings -----------------------------------------------------------------------------------------------
 
+def objective(db: DB, s: Settings) -> dict:
+    """The goals, and for the race being prepared: today's level, the projection and the chances of the time aimed at."""
+    from coach import plan_ops
+    pr, d = service.progress(db, s), date.today()
+    main = goal_card(db, s, pr)
+    recent = db.activities((d - timedelta(days=56)).isoformat())
+    longest = max(recent, key=lambda x: x["distance_km"] or 0, default=None)
+    rows = []
+    for g in gl.all_goals(db, s):
+        past = bool(g.is_race and g.day and g.day < d)
+        rows.append({**g.__dict__, "is_race": g.is_race, "kind_fr": gl.KINDS[g.kind], "past": past, "main": bool(main and g.id == main["id"]),
+                     "time_s": gl.result(db, g) if past else None,
+                     "progress": None if g.is_race else gl.progress(db, g, pr["vma"].get("retenue"))})
+    return {"goal": main, "goals": rows, "kinds": gl.KINDS, "units": gl.UNITS, "track": service.goal_track(db, s, pr),
+            "methods": pr["predictions"] if main and main["is_race"] else {}, "week_km": pr["endurance"], "correction": pr["correction"],
+            "longest": {"km": longest["distance_km"], "date": longest["date"], "label_id": longest["label_id"]} if longest else None,
+            "plan": bool(db.plan_days(d.isoformat())), "plan_race": plan_ops.race_in_plan(db)}
+
+
 def settings(db: DB, s: Settings) -> dict:
     a, p = service.athlete(db, s), pf.load(db)
     pace_b = a.pace_zone_bounds()
-    today_ = date.today().isoformat()
     return {"profile": p.__dict__, "values": {"hr_max": a.hr_max, "hr_rest": a.hr_rest, "lthr": a.lt_hr, "threshold_pace": a.threshold_pace},
             "sources": service.sources(db, s), "zone_methods": pf.ZONE_METHODS,
             "zones": [{"name": n, "hr_lo": lo, "hr_hi": hi, "fast": pf_, "slow": ps} for (n, lo, hi), (_, pf_, ps) in zip(a.hr_zone_bounds(), pace_b)],
-            "goals": [{**g.__dict__, "is_race": g.is_race, "kind_fr": gl.KINDS[g.kind], "past": bool(g.is_race and g.date < today_)}
-                      for g in gl.all_goals(db, s)],
-            "goal_kinds": gl.KINDS, "goal_units": gl.UNITS, "coros": {"connected": _coros_connected(s), "region": s.coros_region},
+            "coros": {"connected": coros.connected(s), "region": s.coros_region},
             "tests": service.vma_tests(db), "test_kinds": prog.TEST_KINDS,
             "counts": {"activities": len(db.activities(sports="all")), "detailed": len(db.analyses()), "nights": len(db.sleep())}}

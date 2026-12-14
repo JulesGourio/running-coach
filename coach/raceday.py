@@ -81,7 +81,7 @@ def _plan(db: DB, s: Settings, prm: dict) -> tuple[dict, dict]:
             "can_queue": bool(row) and not pe.day_is_done(row) and day >= date.today()}, res
 
 
-def queue(db: DB, s: Settings, prm: dict) -> int:
+def queue(db: DB, s: Settings, prm: dict) -> dict:
     r, res = _plan(db, s, prm)
     row = plan_ops.day_row(db, r["date"])
-    return plan_ops.queue(db, [pe.make_change(row, [rp.watch_course(res, r["label"])], "Plan de course km par km")])
+    return plan_ops.keep(db, s, [pe.make_change(row, [rp.watch_course(res, r["label"])], "Plan de course km par km")])

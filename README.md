@@ -17,11 +17,11 @@ uv sync
 uv run coach app          # ouvre http://localhost:8501
 ```
 
-Puis, dans l'app, rubrique **Réglages** :
+Puis, dans l'app :
 
-1. **Ajoute tes séances** : importe des fichiers `.fit`, `.fit.gz` ou `.zip` de n'importe quelle montre (Garmin, Suunto, Polar,
+1. **Ajoute tes séances** (Réglages) : importe des fichiers `.fit`, `.fit.gz` ou `.zip` de n'importe quelle montre (Garmin, Suunto, Polar,
    Wahoo, COROS…), y compris l'export complet de Garmin ou de Strava, ou connecte ton compte COROS.
-2. **Dis ce que tu prépares** : une course, un trail, un volume par semaine, de la régularité ou une VMA.
+2. **Dis ce que tu prépares** (Objectif), si tu veux : une course, un trail, un volume par semaine, de la régularité ou une VMA.
 3. **Complète ton profil** si tu veux : tout ce qui manque est estimé depuis tes séances.
 
 Pour essayer sans données, avec deux athlètes fictifs (compte environ 4 minutes de calcul) :
@@ -35,23 +35,32 @@ COACH_DATA_DIR=data-demo uv run coach app
 
 | Écran | Ce qu'on y trouve |
 |---|---|
-| **Aujourd'hui** | objectif et chances de l'atteindre, séance du jour, récupération, semaine, charge, alertes, bilan de la semaine passée |
-| **Activités** | toutes les sorties ; pour chacune : carte, allure, FC et altitude alignées, répétitions contre la cible, zones, comparaison à tes séances du même type |
-| **Forme** | charge (forme, fatigue, fraîcheur, intensité, sports), récupération (VFC, FC de repos), sommeil |
-| **Progrès** | niveau estimé, temps possibles de 5 km au marathon, allures d'entraînement, meilleurs efforts, efficacité, dérive cardiaque, cadence ; volume, calendrier, cumul annuel, records, carte de toutes les sorties |
-| **Plan** | semaine modifiable, bibliothèque de séances types, création de plan, plan de passage du jour de course |
-| **Réglages** | profil, objectifs, zones, tests de VMA, imports, COROS, athlètes, thème clair ou sombre |
+| **Aujourd'hui** | la séance du jour étape par étape (ou ce que tu viens de courir), ta semaine, ton objectif, ta forme, ce qu'il faut surveiller |
+| **Plan** | tout le plan semaine par semaine, ce qui est fait et ce qui reste, chaque séance modifiable ; création d'un plan, séances types |
+| **Objectif** | ta course et ton temps visé, avec tes chances de le tenir ; allures kilomètre par kilomètre pour le jour J |
+| **Séances** | toutes les sorties ; pour chacune : carte, analyse, allure, FC et altitude alignées, répétitions contre la cible, zones, comparaison à tes séances du même type |
+| **Progrès** | niveau (temps possibles de 5 km au marathon, allures d'entraînement), volume, charge, récupération, sommeil |
+| **Réglages** | profil, zones, tests de VMA, imports, COROS, athlètes, thème clair ou sombre |
 
 ![Détail d'une séance](docs/seance.png)
 
 ### Plans
 
+![Le plan, semaine par semaine](docs/plan.png)
+
 Six programmes : préparer une course (toute distance), préparer un trail, construire de l'endurance, développer la VMA, garder
-la forme, débuter ou reprendre. Le plan part de ton volume actuel et de tes jours disponibles. Tu peux le **suivre dans l'app**
+la forme, débuter ou reprendre. Le plan part de ton volume actuel, de tes jours disponibles et du temps que tu vises ; tu peux
+changer chaque séance avant de commencer. Tu peux le **suivre dans l'app**
 sans aucun compte, ou le **créer dans COROS** pour l'avoir sur ta montre (COROS n'accepte un plan que s'il démarre dans les 14 jours).
 
-Chaque séance s'ajuste, se remplace ou s'échange. Les changements restent en attente, affichés avant/après, jusqu'à ta
-validation. Les jours passés ou déjà courus ne sont jamais modifiés.
+**Le changer en cours de route**, dans Plan :
+- glisse une séance sur un autre jour : elle se déplace, ou s'échange avec celle du jour choisi ;
+- clique sur une séance pour la voir en détail, la déplacer, l'alléger, la rallonger, la remplacer ou la retirer ; **+** en ajoute une ;
+- **Mes jours** répartit tout le reste du plan sur d'autres jours de la semaine, **Alléger ou charger** change plusieurs séances d'un coup ;
+- dans Objectif, change ton temps visé quand tu veux : l'app propose d'adapter la course et les séances à allure course.
+
+Un plan suivi dans l'app change tout de suite, avec un bouton Annuler. Un plan COROS attend que tu cliques sur
+« Envoyer à COROS ». Les jours passés et déjà courus ne bougent jamais ; pour changer la date de la course, refais le plan.
 
 ### Plusieurs athlètes
 
@@ -76,7 +85,7 @@ Sans COROS, il manque seulement le sommeil, la récupération et l'envoi du plan
 - **Répétitions** : prises dans les tours de la montre quand ils les décrivent (séance structurée ou bouton tour,
   mêmes valeurs que l'app COROS), sinon détectées dans le flux GPS et recadrées sur le cœur de l'effort.
   Pour une séance prévue : écart à la cible en s/km, statut, régularité, baisse de régime, et une note de
-  **respect du plan** sur 10 (pas de note pour une séance hors plan).
+  **respect du plan** sur 10. Pas de note pour une séance hors plan, ni quand tu as couru tout autre chose que prévu.
 - **Discipline en endurance** : part du temps en zones faciles (objectif ≥ 90 %), allure comparée à la fourchette prévue.
 - **Découplage cardiaque** (Pa:HR) : perte d'efficacité entre la 1re et la 2de moitié. Au-delà de 5 %,
   l'endurance ne suit pas sur la durée.
@@ -99,18 +108,23 @@ Sans COROS, il manque seulement le sommeil, la récupération et l'envoi du plan
      chronométré à fond (1500 m, 3000 m…). Une VMA de test progressif (VAMEVAL, navette) saisie à la main est
      affichée pour info mais pas utilisée : ces tests finissent sur un sprint et surestiment souvent ce qui se
      tient en fractionné ;
-  2. sinon la **relation FC-vitesse** de la meilleure séance de fractionné des 6 dernières semaines : échauffement
-     et fin de chaque répétition (allure corrigée du dénivelé) s'alignent presque en ligne droite ; prolongée
-     jusqu'à 97 % de la FC max, elle donne la vitesse à VO2max même si les répétitions n'étaient pas à fond
-     (lignes nettes seulement, R² ≥ 0,85, séance ayant atteint 90 % de la FC max) ;
-  3. jamais en dessous des **allures courues** en fractionné (chaque répétition ramenée à la VMA selon sa durée :
-     400 m ≈ 105 %, 1000 m ≈ 98 % ; moyenne des deux meilleures séances).
+  2. sinon les **vitesses réellement tenues** ces 16 dernières semaines : chaque séance de fractionné (médiane des
+     répétitions, 400 m ≈ 105 % de VMA, 1000 m ≈ 98 %) et chaque effort continu de 6 minutes ou plus donnent une VMA ;
+     on garde la moyenne des deux meilleures. Au-delà de 8 semaines, une séance perd 0,5 % par semaine. La fréquence
+     cardiaque n'écarte aucune séance : au poignet, elle rate souvent les efforts courts ;
+  3. sinon la **relation FC-vitesse** (échauffement et répétitions alignés, prolongés jusqu'à 97 % de la FC max, lignes
+     nettes seulement) ; sinon l'allure au seuil.
   Affichées en recoupement : allure seuil (≈ 87 % de VMA) et VO2max COROS (≈ 3,5 × VMA, non retenue).
 - **Temps estimé sur la distance visée** (celle de l'objectif, sinon la distance de référence du profil) : médiane des
   estimations disponibles (VMA d'entraînement, allure seuil, prédiction COROS), la VMA étant convertie en temps selon
-  la part tenable sur la durée. En trail, 100 m de montée comptent comme 1 km de plat.
-- **Projection au jour de la course** et probabilité d'atteindre les objectifs A et B : niveau actuel amélioré
-  d'un gain hebdomadaire (tendance récente si elle est nette, sinon 0,4 %/semaine), plafonné à 0,8 %/semaine.
+  la part tenable sur la durée. Au-delà de 45 minutes d'effort, les deux calculs de l'app sont rallongés quand le volume
+  des 6 dernières semaines est court pour la distance. En trail, 100 m de montée comptent comme 1 km de plat.
+- **Projection au jour de la course** et chances d'atteindre le temps visé (facultatif) : niveau actuel amélioré d'un gain
+  hebdomadaire (tendance récente si elle est nette, sinon 0,4 %/semaine, au plus 0,8 %), qui s'essouffle au fil des semaines.
+- **Records** : meilleur passage sur chaque distance dans les sorties lues en détail (fichier FIT) ; pour les autres, l'allure
+  moyenne de la sortie donne un « au moins aussi bon » (≤).
+- L'écran **D'où viennent les chiffres** (lien dans Progrès et Objectif) dit, pour chaque valeur, si elle vient de COROS, d'un
+  calcul de l'app, de toi ou de Claude, et montre les séances qui prouvent la VMA.
 - **Disponibilité du jour** (vert, orange, rouge) à partir de la VFC et de la FC de repos (comparées à tes
   4 dernières semaines), du sommeil et de la fraîcheur, avec un conseil sur la séance prévue.
 
@@ -131,7 +145,7 @@ séance d'hier », « fais le bilan de ma semaine ». Pour donner du contexte pe
 | `uv run coach app [--port N] [--no-browser]` | lance l'application |
 | `uv run coach athletes [--add PRÉNOM]` | liste ou ajoute un athlète |
 | `uv run coach import-fit DOSSIER` | importe des fichiers FIT |
-| `uv run coach login` / `sync` / `history` | connexion à COROS, synchronisation, historique long |
+| `uv run coach login` / `sync` / `history` | connexion à COROS, synchronisation (la première charge tout), relecture de l'historique |
 | `uv run coach analyze [--force]` | recalcule les analyses |
 | `uv run coach status` | forme du jour dans le terminal |
 | `uv run pytest` | tests |

@@ -1,6 +1,7 @@
 """The app end to end over its API: screens, profile, goals, athletes, imports, plan edits and the local-only guard."""
 import gzip
 import io
+import json
 import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -71,7 +72,7 @@ def test_every_screen_works_with_one_run(api, tmp_path):
 
 def test_nothing_personal_by_default(api):
     s = api.get("/api/settings").json()
-    assert s["goals"] == [] and s["profile"]["name"] == "" and s["profile"]["sex"] is None
+    assert api.get("/api/goals").json()["goals"] == [] and s["profile"]["name"] == "" and s["profile"]["sex"] is None
     assert api.get("/api/today").json()["goal"] is None
 
 
@@ -112,7 +113,7 @@ def test_athletes_share_nothing(api, tmp_path):
     h = {"x-athlete": slug}
     assert api.get("/api/state", headers=h).json()["has_data"] is False
     api.post("/api/goals", json={"kind": "volume", "value": 30, "primary": True}, headers=h)
-    assert api.get("/api/settings").json()["goals"] == []
+    assert api.get("/api/goals").json()["goals"] == []
 
 
 def test_env_profile_is_for_the_main_athlete_only(api, monkeypatch):
@@ -139,15 +140,42 @@ def test_profile_changes_zones(api):
 
 def test_goals_of_every_kind(api):
     day = (TODAY + timedelta(days=90)).isoformat()
-    for g in ({"kind": "course", "date": day, "distance_m": 42195, "target_b": 14400}, {"kind": "trail", "date": day, "distance_m": 45000, "ascent_m": 2500},
+    for g in ({"kind": "course", "date": day, "distance_m": 42195, "target_s": 14400}, {"kind": "trail", "date": day, "distance_m": 45000, "ascent_m": 2500},
               {"kind": "volume", "value": 40}, {"kind": "regularite", "value": 3}, {"kind": "vma", "value": 16}):
         gid = api.post("/api/goals", json={**g, "primary": True}).json()["id"]
         t = api.get("/api/today").json()
         assert t["goal"]["id"] == gid and gid not in [x["id"] for x in t["other_goals"]]
-        assert sum(x["primary"] for x in api.get("/api/settings").json()["goals"]) == 1
+        assert sum(x["main"] for x in api.get("/api/goals").json()["goals"]) == 1
     assert api.delete(f"/api/goals/{gid}").status_code == 200
     assert api.post("/api/goals", json={"kind": "course", "distance_m": 10000}).status_code == 400
-    assert api.post("/api/goals", json={"kind": "course", "date": day, "distance_m": 10000, "target_a": 2500, "target_b": 2400}).status_code == 400
+    assert api.post("/api/goals", json={"kind": "course", "date": day, "distance_m": 10000, "target_s": 900}).status_code == 400
+
+
+def test_old_goals_with_two_times_keep_the_first(tmp_path):
+    from coach.db import DB
+    db = DB(tmp_path / "g.sqlite")
+    day = (TODAY + timedelta(days=60)).isoformat()
+    old = {"id": "x", "kind": "course", "label": "Dix", "date": day, "distance_m": 10000}
+    db.set_meta("goals", json.dumps([{**old, "target_a": 2400, "target_b": 2490}, {**old, "id": "y", "target_b": 2500}]))
+    assert [g.target_s for g in goals.all_goals(db)] == [2400, 2500]
+
+
+def test_estimate_while_writing_a_goal(api):
+    r = api.get("/api/estimate?distance_m=21097").json()
+    assert r["estimate"] is None or r["low"] <= r["estimate"] <= r["high"]
+    assert api.get("/api/estimate?distance_m=10").status_code == 422
+
+
+def test_records_use_the_mean_pace_of_runs_without_detail(tmp_path):
+    from coach import history
+    from coach.db import DB
+    db = DB(tmp_path / "r.sqlite")
+    run = {"sport_type": 100, "type": "Course", "source": "coros", "start_ts": 0, "fit_path": None}
+    db.upsert_activity({**run, "label_id": "1", "date": "2025-11-10", "distance_km": 21.3, "duration_s": 6390, "avg_pace": 300})
+    db.upsert_activity({**run, "label_id": "2", "sport_type": 102, "date": "2025-11-12", "distance_km": 21.3, "duration_s": 5000, "avg_pace": 235})
+    best = history.best_times(db)
+    assert best[21097]["approx"] and round(best[21097]["time"]) == 6329 and best[21097]["label_id"] == "1" and 1000 not in best
+    assert history.coverage(db) == {"detailed": 0, "runs": 2}
 
 
 def test_climb_counts_in_a_trail_goal():
@@ -170,23 +198,135 @@ def test_import_accepts_archives_and_skips_duplicates(api, tmp_path):
 
 # ---- plan ----------------------------------------------------------------------------------------------------
 
-def test_plan_in_the_app_is_edited_then_confirmed(api):
+def planned(api, week):
+    return {d["date"]: [c["name"] for c in d["planned"]] for d in api.get(f"/api/plan?week={week}").json()["week"]["days"]}
+
+
+def change(api, day, op, keep=True):
+    r = api.post("/api/plan/change", json={"day": day, "op": op, "keep": keep})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_plan_in_the_app_changes_at_once_and_can_be_undone(api):
     local_plan(api)
-    plan = api.get("/api/plan").json()
-    weeks = [w["start"] for w in plan["weeks"] if w["planned"]]
-    days = api.get(f"/api/plan?week={weeks[1]}").json()["week"]["days"]
-    d0, d1 = [d["date"] for d in days if d["planned"]][:2]
-    before = {d["date"]: d["planned"][0]["name"] for d in days if d["planned"]}
+    week = [w["start"] for w in api.get("/api/plan").json()["weeks"] if w["planned"]][1]
+    before = planned(api, week)
+    d0, d1, d2 = list(before)[:3]
     op = {"type": "template", "template": "footing", "params": {"km": 7}}
-    r = api.post("/api/plan/change", json={"day": d0, "op": op}).json()
-    assert r["pending"] == 0 and r["changes"][0]["after"][0]["km"] == 7  # a preview keeps nothing
-    api.post("/api/plan/change", json={"day": d0, "op": op, "keep": True})
-    assert wait(api, api.post("/api/plan/push").json()["job"])["status"] == "done"
-    api.post("/api/plan/change", json={"day": d0, "op": {"type": "swap", "with": d1}, "keep": True})
-    assert api.get("/api/state").json()["pending"] == 2
-    wait(api, api.post("/api/plan/push").json()["job"])
-    after = {d["date"]: d["planned"][0]["name"] for d in api.get(f"/api/plan?week={weeks[1]}").json()["week"]["days"] if d["planned"]}
-    assert after[d0] == before[d1] and after[d1].startswith("Footing 7")
+    assert change(api, d0, op, keep=False)["changes"][0]["after"][0]["km"] == 7 and planned(api, week) == before  # a preview keeps nothing
+    assert change(api, d0, op)["applied"] == 1
+    change(api, d0, {"type": "swap", "with": d1})
+    assert planned(api, week)[d0] == before[d1] and planned(api, week)[d1][0].startswith("Footing 7")
+    assert api.post("/api/plan/undo").json()["applied"] == 2
+    assert planned(api, week)[d1] == before[d1]
+    assert api.post("/api/plan/undo").status_code == 400  # only once
+    change(api, d2, {"type": "add", "template": "footing", "params": {"km": 5}})
+    assert len(planned(api, week)[d2]) == 2
+    change(api, d2, {"type": "swap", "index": 1, "with": d0})  # one of the two sessions leaves
+    assert planned(api, week)[d2] == before[d2] and len(planned(api, week)[d0]) == 2
+    change(api, d2, {"type": "remove", "index": 0})
+    assert planned(api, week)[d2] == []
+    change(api, d1, {"type": "swap", "with": d2})  # onto a free day: it moves
+    assert planned(api, week) | {d0: 0} == before | {d0: 0, d1: [], d2: before[d1]}
+
+
+def half_plan(api, **more):
+    day = TODAY - timedelta(days=TODAY.weekday()) + timedelta(weeks=12, days=6)
+    prm = {"program": "course", "distance_m": 21097, "date": day.isoformat(), "weeks": 12, "run_days": [1, 3, 5, 6], "long_day": 6, "quality": 2,
+           "start_km": 30, "peak_km": 48, "goal_time": 5700, "vma_kmh": 15.5, **more}
+    r = api.post("/api/drafts", json={"params": prm, "keep": True}).json()
+    return r["id"], day.isoformat()
+
+
+def test_running_days_change_for_the_rest_of_the_plan(api):
+    did, race = half_plan(api)
+    api.post(f"/api/drafts/{did}/start", json={"where": "app"})
+    weeks = [w["start"] for w in api.get("/api/plan").json()["weeks"] if w["planned"]]
+    last = planned(api, weeks[-1])
+    r = api.post("/api/plan/days", json={"run_days": [0, 2, 4, 5], "long_day": 5, "keep": True})
+    assert r.status_code == 200, r.text
+    for w in weeks[1:-1]:
+        days = list(planned(api, w).values())
+        assert [bool(x) for x in days] == [True, False, True, False, True, True, False] and days[5][0].startswith("Sortie longue")
+    assert planned(api, weeks[-1]) == last and last[race][0].startswith("COURSE")
+    assert api.get("/api/generator").json()["run_days"] == [0, 2, 4, 5]
+    assert api.post("/api/plan/days", json={"run_days": [2], "long_day": 2}).status_code == 400
+
+
+def test_the_plan_follows_another_race_time(api):
+    did, race = half_plan(api)
+    api.post(f"/api/drafts/{did}/start", json={"where": "app"})
+    assert abs(api.get("/api/goals").json()["plan_race"]["time_s"] - 5700) < 25
+    r = api.post("/api/plan/target", json={"time_s": 5400, "keep": True}).json()
+    assert r["applied"] == r["days"] > 1
+    assert abs(api.get("/api/goals").json()["plan_race"]["time_s"] - 5400) < 25
+    assert api.post("/api/plan/target", json={"time_s": 5400}).json()["days"] == 0
+    assert api.post("/api/plan/change", json={"day": race, "op": {"type": "remove", "index": 0}}).status_code == 400
+
+
+def test_a_missed_race_is_not_suggested_again(api):
+    from coach import plan_builder as pb
+    from coach import plan_edit as pe
+    from coach.config import Settings
+    from coach.db import DB
+    did, _ = half_plan(api)  # creates the database
+    s = Settings()
+    db = DB(s.data_dir / "coach.sqlite")
+    pb.activate_local(db, did)
+    assert pe.day_courses(db.plan_days(TODAY.isoformat())[-1])  # the same database as the app
+    race = {"sportType": 1, "courseName": "COURSE - Dix", "sections": [pe.section("work", "distance", 10000, (238, 250))]}
+    db.upsert_plan_day((TODAY - timedelta(days=1)).isoformat(), 0, False, [{"status": "Not started", "name": "COURSE - Dix", "json": race}])
+    assert not [x for x in pe.suggestions(db, s) if "manquée" in x["title"]]
+
+
+def test_two_hard_sessions_only_when_the_volume_allows(api):
+    did, _ = half_plan(api, start_km=28, peak_km=50)
+    weeks = api.get(f"/api/drafts/{did}").json()["weeks"]
+    hard = [sum(c["name"].startswith(("VMA", "Seuil", "Tempo", "Allure")) for d in w["days"] for c in d["courses"]) for w in weeks]
+    assert hard[0] == 1 and weeks[0]["km"] <= 28 * 1.25 and min(c["km"] for w in weeks[:-1] for d in w["days"] for c in d["courses"]) >= 5
+    assert any("en allure" in c["name"] for w in weeks for d in w["days"] for c in d["courses"])
+
+
+def test_a_draft_is_edited_like_a_plan(api):
+    did, race = half_plan(api)
+    cells = lambda: {d["date"]: [c["name"] for c in d["courses"]] for w in api.get(f"/api/drafts/{did}").json()["weeks"] for d in w["days"]}  # noqa: E731
+    put = lambda day, op, **k: api.put(f"/api/drafts/{did}/days/{day}", json={"op": op, **k})  # noqa: E731
+    was = cells()
+    mon, tue = list(was)[7:9]
+    assert put(tue, {"type": "swap", "with": mon}, keep=False).json()["changes"] and cells() == was
+    put(tue, {"type": "swap", "with": mon})
+    assert cells()[mon] == was[tue] and cells()[tue] == []
+    put(tue, {"type": "add", "template": "footing", "params": {"km": 6}})
+    put(mon, {"type": "remove", "index": 0})
+    assert cells()[tue][0].startswith("Footing 6") and cells()[mon] == []
+    assert put(tue, {"type": "swap", "with": race}).status_code == 400 and put("2020-01-01", {"type": "remove", "index": 0}).status_code == 400
+
+
+def test_the_plan_screen_shows_every_week_and_what_is_followed(api):
+    did, race = half_plan(api, vma_kmh=None)
+    api.post(f"/api/drafts/{did}/start", json={"where": "app"})
+    d = api.get("/api/plan").json()
+    assert [w["no"] for w in d["calendar"]] == list(range(1, len(d["calendar"]) + 1))
+    assert any(x["date"] == race and x["planned"][0]["race"] for x in d["calendar"][-1]["days"])
+    assert d["follow"]["done"] == 0 and d["follow"]["sessions"] == sum(w["n_planned"] for w in d["calendar"])
+    steps = next(c for w in d["calendar"] for x in w["days"] for c in x["planned"] if c["name"].startswith(("VMA", "Seuil")))["steps"]
+    assert {q["k"] for q in steps} >= {"work"} and all(q["s"] > 0 and 0 < q["e"] <= 1.2 for q in steps)
+    assert not [x for x in d["suggestions"] if "Recaler" in x["title"]]  # just written for this level
+    lib = api.get("/api/library").json()["days"]
+    assert lib and all(x["date"] >= TODAY.isoformat() and "@" not in x["what"] for x in lib)
+
+
+def test_the_target_time_of_a_new_plan_becomes_the_goal(api):
+    _, race = half_plan(api)  # creates the profile's data
+    api.post("/api/goals", json={"kind": "course", "label": "Semi", "distance_m": 21097, "date": race, "main": True})
+    half_plan(api, goal_time=5580)
+    assert next(g for g in api.get("/api/goals").json()["goals"] if g["date"] == race)["target_s"] == 5580
+
+
+def test_chances_grow_with_an_easier_target():
+    o = screens.odds({"projected": 5500, "low": 5300, "high": 5700})
+    assert o[0][1] < 0.05 and o[-1][1] > 0.95 and [p for _, p in o] == sorted(p for _, p in o) and screens.odds(None) == []
 
 
 @pytest.mark.parametrize("op", [{"type": "adjust", "volume_pct": 400}, {"type": "adjust", "shift_s": 90}, {"type": "nope"},
@@ -223,6 +363,22 @@ def test_short_reps_and_downhill_laps_are_reps():
     assert describe_done({**base, "quality_segments": [_rep(20, 235)] * 6}, a)["category"] == "Footing + accélérations"
     laps = [_rep(70, 235, grade=-0.05 if i == 3 else 0.0) for i in range(10)]
     assert describe_done({**base, "quality_segments": laps}, a)["structure"].startswith("10 ×")
+
+
+def test_the_run_home_and_the_warm_up_are_not_reps():
+    a = Athlete(hr_max=190, hr_rest=50, lthr=170, threshold_pace=256)
+    base = {"distance_m": 13000, "moving_s": 3870, "avg_pace": 297, "zones_hr": {}}
+    laps = [_rep(480, 267), _rep(480, 266), _rep(480, 261), _rep(1000, 284)]
+    assert describe_done({**base, "quality_segments": laps}, a)["label"] == "Seuil · 3 × 1,8 km"
+    flux = [_rep(160, 284, source="flux"), _rep(330, 284, source="flux"), _rep(1320, 254, source="flux")]
+    assert describe_done({**base, "moving_s": 2870, "avg_pace": 273, "quality_segments": flux}, a)["label"] == "Seuil · 5,2 km continu"
+
+
+def test_a_steady_run_cut_by_traffic_lights_is_one_run():
+    a = Athlete(hr_max=190, hr_rest=50, lthr=170, threshold_pace=256)
+    cut = [_rep(s, p, source="flux") for s, p in ((100, 290), (75, 287), (267, 281), (234, 286), (103, 287), (571, 279), (326, 270))]
+    d = describe_done({"distance_m": 10100, "moving_s": 2890, "avg_pace": 286, "zones_hr": {}, "quality_segments": cut}, a)
+    assert d["label"] == "Tempo · 10,1 km continu"
 
 
 def test_planned_sessions_are_named_after_their_purpose():

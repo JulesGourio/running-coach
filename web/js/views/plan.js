@@ -1,128 +1,79 @@
 import { api, run } from "../api.js";
 import { job, refreshState } from "../app.js";
-import { plot } from "../charts.js";
 import * as f from "../format.js";
-import { $, $$, card, confirmBox, dialog, empty, html, icon, on, seg, tabs, tiles, toast, top } from "../ui.js";
-import { activityRow, session } from "./today.js";
+import { $, card, confirmBox, dialog, dragDays, famVar, html, icon, on, profile, tabs, top } from "../ui.js";
+import { daysBox, editor, kept, later, move, planSource } from "./editor.js";
 
-export const TABS = [["plan", "Semaine"], ["plan/seances", "Séances types"], ["plan/nouveau", "Nouveau plan"], ["plan/course", "Jour de course"]];
-const DONE = { faite: ["up", "✓ faite"], manquée: ["down", "manquée"], libre: ["", "hors plan"] };
+export const TABS = [["plan", "Mon plan"], ["plan/nouveau", "Nouveau plan"], ["plan/seances", "Séances types"]];
 
-// fields of each template: [name, label, default, step]
-const FIELDS = {
-  footing: [["km", "Distance (km)", 8, 0.5]], footing_acc: [["km", "Distance (km)", 8, 0.5], ["strides", "Accélérations", 6, 1]],
-  longue: [["km", "Distance (km)", 14, 0.5]], longue_allure: [["km", "Distance totale (km)", 14, 0.5], ["fast_km", "dont à allure (km)", 4, 0.5]],
-  vma: [["reps", "Répétitions", 8, 1], ["rep_m", "Longueur (m)", 400, 50], ["rec", "Récupération (s)", 75, 5]],
-  seuil: [["blocks", "Blocs", 3, 1], ["block_min", "Durée d'un bloc (min)", 10, 1], ["rec", "Récupération (s)", 120, 10]],
-  allure: [["reps", "Répétitions", 5, 1], ["rep_m", "Longueur (m)", 1000, 100], ["rec", "Récupération (s)", 90, 5]], test_vma: [], repos: [],
-};
-const val = q => q.value === "" ? null : +q.value;
-
-// Form of a template: `read()` gives the operation to send.
-export function templateForm(box, templates, change) {
-  let cur = "footing";
-  const draw = () => {
-    box.innerHTML = html`<div class="chips">${Object.entries(templates).map(([k, n]) => html`<button type="button" class="chip" data-t="${k}" aria-pressed="${String(k === cur)}">${n}</button>`)}</div>
-      ${FIELDS[cur].length ? html`<div class="f two">${FIELDS[cur].map(([k, l, v, st]) => html`<label>${l}<input name="${k}" type="number" min="0" step="${st}" value="${v}"></label>`)}${/vma|seuil|allure/.test(cur) ? html`<label class="w">Allure visée (min/km), facultatif<input name="pace" placeholder="par exemple 4:10-4:20"><small>Vide : ton allure du moment pour ce type de séance.</small></label>` : ""}</div>` : ""}`;
-    $$("[data-t]", box).forEach(b => { b.onclick = () => { cur = b.dataset.t; draw(); change(); }; });
-    $$("input", box).forEach(i => { i.oninput = change; });
-  };
-  draw();
-  return () => {
-    const params = {};
-    for (const i of $$("input", box)) {
-      if (i.name !== "pace") { if (i.value !== "") params[i.name] = +i.value; }
-      else if (i.value.trim()) { const p = i.value.split(/[-–àa]/).map(f.secs); if (p.some(x => x === null || x !== x)) throw new Error("Écris l'allure comme 4:10 ou 4:10-4:20."); params.pace = p.length === 1 ? [p[0] - 3, p[0] + 3] : p; }
-    }
-    return { type: "template", template: cur, params };
-  };
+// The kind is a color and the distance is written below: what is left is what makes the session.
+const short = n => n.replace(/^COURSE - /, "").replace(/^Sortie longue [\d,.]+ km dont /, "Longue, ").replace(/ en allure$/, " à allure course").replace(/^Sortie longue.*/, "Sortie longue").replace(/^(VMA) (courte|longue) /, "$1 ").replace(/^Allure .*?(?=\d+ ×)/, "Allure course ").replace(/^Footing [\d,.]+ km( \+ accélérations)?/, (m, a) => a ? "Footing + accélérations" : "Footing");
+// One day of the calendar, for the plan and for the preview of a new one. `o`: { today, edit }
+export function cell(x, o = {}) {
+  const ran = (x.done || []).filter(a => a.run), other = (x.done || []).filter(a => !a.run), free = o.edit && x.editable !== false;
+  const body = ran.length ? ran.map((a, i) => html`<a class="ev done" style="${famVar(a.kind_fr)}" href="#/activites/${a.label_id}" title="${x.planned[i] ? "Prévu : " + x.planned[i].name : "Hors plan"}"><b>${a.headline || a.name}</b><small>${icon("check")}${f.km(a.distance_km)}${a.avg_pace ? " · " + f.pace(a.avg_pace) : ""}</small></a>`)
+    : x.planned.map((c, i) => html`<button type="button" class="ev ${c.race ? "race" : ""} ${x.status === "manquée" ? "miss" : ""}" style="${famVar(c.kind)}" data-act="open" data-day="${x.date}" data-i="${i}" ${free && !c.race ? html`draggable="true" data-drag="${x.date}|${i}"` : ""} title="${c.text}"><b>${short(c.name)}</b><small>${x.status === "manquée" ? "manquée" : f.km(c.km, c.km % 1 ? 1 : 0)}</small>${x.status === "manquée" || c.race ? "" : profile(c, 20)}</button>`);
+  return html`<div class="cell ${x.date === o.today ? "today" : ""}" ${free ? html`data-drop="${x.date}"` : ""}><div class="dn"><span>${o.mini ? html`<span class="dd">${f.DAYS[f.wday(x.date)]}</span>` : f.DAYS[f.wday(x.date)]} ${f.D(x.date).getDate()}</span></div>${body}${other.map(a => html`<a class="ev off" href="#/activites/${a.label_id}"><b>${a.name || a.type}</b><small>${f.mins(a.duration_s / 60)}</small></a>`)}
+    ${!ran.length && !x.planned.length && !other.length ? html`<span class="restc">Repos</span>` : ""}${free ? (x.planned.length || ran.length || other.length) ? html`<button type="button" class="addc" data-act="add" data-day="${x.date}" aria-label="Ajouter une séance ${f.dayw(x.date)}" title="Ajouter une séance">${icon("plus")}</button>` : html`<button type="button" class="add-big" data-act="add" data-day="${x.date}" aria-label="Ajouter une séance ${f.dayw(x.date)}">Ajouter</button><button type="button" class="addc" data-act="add" data-day="${x.date}" tabindex="-1" aria-hidden="true">${icon("plus")}</button>` : ""}</div>`;
 }
-const later = (fn, ms = 350) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
-
-async function editor(day, done) {
-  const d = await api("plan/editor?day=" + day);
-  let mode = "adjust", read, ready = false;
-  dialog(f.DAYS_LONG[f.wday(day)] + " " + f.day(day), html`<div>${d.courses.length ? d.courses.map(session) : html`<p class="lead">Repos prévu ce jour-là.</p>`}</div><div id="m"></div><div id="form" class="stack"></div><div class="prev" id="prev" aria-live="polite"></div>
-    <footer><button class="btn" data-close>Annuler</button><button class="btn pri" id="ok" disabled>Garder ce changement</button></footer>`, (box, close) => {
-    const prev = $("#prev", box), ok = $("#ok", box);
-    let asked = 0;
-    const preview = later(async () => {
-      const n = ++asked;
-      ok.disabled = true;
-      try {
-        const op = read();
-        if (!op) { prev.innerHTML = html`<span>Règle un curseur ou choisis une séance pour voir le résultat.</span>`; return; }
-        const r = await api("plan/change", { body: { day, op } });
-        if (n !== asked) return;
-        prev.innerHTML = html`${r.changes.map(c => html`<b>${r.changes.length > 1 ? f.dayw(c.date) + " : " : ""}${c.after.map(x => x.name).join(" + ") || "Repos"}</b>${c.after.map(x => html`<span>${x.text} · ${f.km(x.km)}</span>`)}`)}`;
-        ok.disabled = false;
-      } catch (e) { if (n === asked) prev.innerHTML = html`<span class="err">${e.message}</span>`; }
-    }, 250);
-    const draw = () => {
-      $("#m", box).innerHTML = seg("", [d.courses.length ? ["adjust", "Ajuster"] : null, ["template", "Remplacer"], d.swaps.length ? ["swap", "Échanger"] : null].filter(Boolean), mode);
-      $$("#m button", box).forEach(b => { b.onclick = () => { mode = b.dataset.v; draw(); }; });
-      const form = $("#form", box);
-      if (mode === "adjust") {
-        form.innerHTML = html`<div class="f"><label>Volume : <b id="lv">100 %</b><input type="range" name="vol" min="50" max="150" step="5" value="100"></label><label>Allures : <b id="ls">inchangées</b><input type="range" name="sh" min="-30" max="30" step="1" value="0"></label></div><div class="chips"><button type="button" class="chip" data-q="80,0">Alléger un peu</button><button type="button" class="chip" data-q="60,10">Alléger beaucoup</button><button type="button" class="chip" data-q="100,5">5 s plus lent</button></div>`;
-        const vol = $("[name=vol]", form), sh = $("[name=sh]", form), show = () => { $("#lv", form).textContent = vol.value + " %"; $("#ls", form).textContent = +sh.value ? `${Math.abs(sh.value)} s/km plus ${sh.value > 0 ? "lent" : "vite"}` : "inchangées"; preview(); };
-        vol.oninput = sh.oninput = show;
-        $$("[data-q]", form).forEach(b => { b.onclick = () => { [vol.value, sh.value] = b.dataset.q.split(","); show(); }; });
-        read = () => +vol.value === 100 && +sh.value === 0 ? null : { type: "adjust", volume_pct: +vol.value, shift_s: +sh.value };
-      } else if (mode === "template") read = templateForm(form, d.templates, preview);
-      else {
-        form.innerHTML = html`<label class="fl">Échanger avec<select>${d.swaps.map(s => html`<option value="${s.date}">${f.dayw(s.date)} : ${s.what}</option>`)}</select></label>`;
-        $("select", form).onchange = preview;
-        read = () => ({ type: "swap", with: $("select", form).value });
-      }
-      preview();
-    };
-    if (!d.courses.length) mode = "template";
-    draw();
-    ok.onclick = () => run(ok, async () => { await api("plan/change", { body: { day, op: read(), keep: true } }); close(); toast("Changement gardé. Envoie-le quand tu as fini."); done(); });
-  });
-}
+// Weeks as bars, the phases under them.
+export const road = (weeks, cur) => { const max = Math.max(...weeks.map(w => Math.max(w.planned_km, w.done_km || 0)), 1), ph = []; weeks.forEach((w, i) => { if (ph.at(-1)?.name === w.phase) { ph.at(-1).n++; ph.at(-1).cur ||= i === cur; } else ph.push({ name: w.phase, n: 1, cur: i === cur }); });
+  return html`<div><div class="road">${weeks.map((w, i) => html`<button type="button" class="${i === cur ? "cur" : ""}" data-act="goto" data-v="${w.start}" title="Semaine ${i + 1}, du ${f.day(w.start)} : ${f.km(w.planned_km, 0)} prévus${w.done_km ? `, ${f.km(w.done_km, 0)} courus` : ""}" aria-label="Semaine ${i + 1}"><i style="height:${Math.max(6, w.planned_km / max * 100)}%">${w.done_km ? html`<u style="height:${Math.min(100, w.done_km / (w.planned_km || 1) * 100)}%"></u>` : ""}</i></button>`)}</div><div class="phases" style="margin-top:8px">${ph.map(p => html`<span class="${p.cur ? "cur" : ""}" style="flex:${p.n}">${p.name || ""}</span>`)}</div></div>`; };
 
 function bulkBox(week, done) {
-  dialog("Ajuster plusieurs séances", html`<form class="stack"><div class="f"><label class="w">Période<select name="scope"><option value="week">La semaine affichée</option><option value="rest">Tout le reste du plan</option></select></label><label>Volume (%)<input name="vol" type="number" min="50" max="150" step="5" value="85"></label><label>Allures (s/km)<input name="sh" type="number" min="-30" max="30" value="0"><small>Positif : plus lent.</small></label><label class="check w"><input type="checkbox" name="q">Seulement les séances de qualité</label></div><div class="prev" id="n"><span>…</span></div><footer><button type="button" class="btn" data-close>Annuler</button><button class="btn pri">Garder ces changements</button></footer></form>`, (box, close) => {
+  dialog("Ajuster plusieurs séances", html`<form class="stack"><div class="f"><label class="w">Période<select name="scope"><option value="week">Cette semaine</option><option value="rest">Tout le reste du plan</option></select></label><label>Volume (%)<input name="vol" type="number" min="50" max="150" step="5" value="85"></label><label>Allures (s/km)<input name="sh" type="number" min="-30" max="30" value="0"><small>Positif : plus lent.</small></label><label class="check w"><input type="checkbox" name="q">Seulement les séances rapides</label></div><div class="prev" id="n"><span>…</span></div><footer><button type="button" class="btn" data-close>Annuler</button><button class="btn pri">Appliquer</button></footer></form>`, (box, close) => {
     const q = $("form", box), body = keep => ({ scope: q.scope.value, week, only_quality: q.q.checked, volume_pct: +q.vol.value, shift_s: +q.sh.value, keep }), n = $("#n", box);
     const look = later(async () => { try { const r = await api("plan/bulk", { body: body(false) }); n.innerHTML = html`<b>${r.days ? f.plural(r.days, "séance") + (r.days > 1 ? " modifiées" : " modifiée") : "Aucune séance concernée"}</b><span>La course et les jours passés ne changent jamais.</span>`; $(".pri", box).disabled = !r.days; } catch (e) { n.innerHTML = html`<span class="err">${e.message}</span>`; } });
     q.oninput = look; look();
-    q.onsubmit = e => { e.preventDefault(); run($(".pri", box), async () => { const r = await api("plan/bulk", { body: body(true) }); close(); toast(f.plural(r.days, "séance") + " en attente d'envoi."); done(); }); };
+    q.onsubmit = e => { e.preventDefault(); run($(".pri", box), async () => { const r = await api("plan/bulk", { body: body(true) }); close(); await kept(r, "Séances ajustées.", done); }); };
   });
 }
 
-let week = null;
+const keep = { past: false };
 export default async function (el, { state, put }) {
   let d;
   const draw = async () => {
-    d = await api("plan" + (week ? "?week=" + week : ""));
-    const p = d.plan, w = d.week, head = top("Plan", "", tabs(TABS, "plan")), act = d.drafts;
-    if (!p && !w.days.some(x => x.done.length) && !d.weeks.some(x => x.done)) week = null;
-    const wi = d.weeks.findIndex(x => x.start === w.start), total = p ? Math.round((f.D(f.monday(p.end)) - f.D(f.monday(p.start))) / 6048e5) + 1 : 0, no = p ? Math.round((f.D(w.start) - f.D(f.monday(p.start))) / 6048e5) + 1 : 0, ph = p?.phases.find(x => x.start <= w.end && (!x.end || x.end >= w.start));
-    el.innerHTML = html`${head}<div class="grid">
-      ${d.pending.length ? html`<section class="hero s12"><div class="heroTop"><div><div class="mid">${f.plural(d.pending.length, "changement")} en attente</div><p class="lead">Rien n'est modifié ${p?.local ? "" : "sur ta montre "}tant que tu n'as pas validé.</p></div><div class="acts"><button class="btn" data-act="drop">Tout annuler</button><button class="btn pri" data-act="push">${p?.local ? "Valider" : "Envoyer à COROS"}</button></div></div>
-        <div class="list">${d.pending.map(c => html`<div class="row" style="grid-template-columns:86px 1fr auto"><b>${f.dayw(c.date)}</b><span class="nm wrap"><b>${c.after}</b><span>au lieu de : ${c.before}</span></span><button class="btn sm" data-act="undo" data-day="${c.date}">Retirer</button></div>`)}</div></section>` : ""}
-      ${p ? html`<section class="card s12"><div class="ch"><div><h2>${p.name}</h2><p class="note">${f.day(p.start)} – ${f.day(p.end)} · ${p.local ? "suivi dans l'app" : "synchronisé avec COROS"}</p></div><div class="acts">${d.coros && !p.local ? html`<button class="btn sm" data-act="reread">Relire COROS</button>` : ""}${p.local ? html`<button class="btn sm" data-act="leave">Quitter ce plan</button>` : ""}</div></div><div id="wks"></div><p class="note">Clique sur une semaine pour l'afficher.</p></section>`
-        : html`<section class="card s12"><div class="ch"><h2>Pas de plan en cours</h2><div class="acts">${d.coros ? html`<button class="btn" data-act="reread">Lire mon plan COROS</button>` : ""}<a class="btn pri" href="#/plan/nouveau">Créer un plan</a></div></div><p class="lead">Course sur route, trail, endurance, VMA, maintien ou reprise : le plan part de ton volume actuel et de tes jours disponibles.</p><div id="wks"></div></section>`}
-      <section class="card ${p && (d.suggestions?.length || d.history.length) ? "s8" : "s12"}"><div class="ch"><div class="line"><button class="ib" style="background:var(--chip)" data-act="go" data-v="${d.weeks[wi - 1]?.start || ""}" ${wi > 0 ? "" : html`disabled`} aria-label="Semaine précédente">${icon("left")}</button><div><h2>${f.day(w.start)} – ${f.day(w.end)}</h2><p class="note">${p && no > 0 && no <= total ? `Semaine ${no} sur ${total}${ph ? " · " + ph.name : ""}` : w.start === f.monday(d.today) ? "Cette semaine" : ""}</p></div><button class="ib" style="background:var(--chip)" data-act="go" data-v="${d.weeks[wi + 1]?.start || ""}" ${wi >= 0 && wi < d.weeks.length - 1 ? "" : html`disabled`} aria-label="Semaine suivante">${icon("right")}</button></div>
-          <div class="acts">${w.start !== f.monday(d.today) ? html`<button class="btn sm" data-act="go" data-v="${f.monday(d.today)}">Cette semaine</button>` : ""}${p && w.end >= d.today ? html`<button class="btn sm" data-act="bulk">Ajuster</button>` : ""}</div></div>
-        ${tiles([["Kilomètres", f.num(w.done_km, 1), w.planned_km ? `sur ${f.num(w.planned_km)} prévus` : ""], ["Séances", `${w.n_done}${w.n_planned ? " / " + w.n_planned : ""}`], ["Qualité", w.n_quality, w.n_quality > 1 ? "séances prévues" : "séance prévue"], ["Temps", f.hm(w.hours * 60), "tous sports"]], 4)}
-        <div>${!p && !w.days.some(x => x.done.length) ? html`<p class="note">Aucune séance cette semaine.</p>` : ""}${w.days.filter(x => p || x.done.length).map(x => html`<div class="day ${x.date === d.today ? "now" : ""}"><div class="d"><b>${f.DAYS[f.wday(x.date)]}</b><span>${f.day(x.date)}</span></div><div class="${x.done.length ? "" : "wide"}">${x.planned.length ? x.planned.map(session) : html`<span class="muted">${x.in_plan ? "Repos" : "—"}</span>`}</div>${x.done.length ? html`<div class="dn">${x.done.map(activityRow)}</div>` : ""}<div class="act">${x.pending ? html`<span class="pill warn">modifié</span>` : DONE[x.status] && x.in_plan ? html`<span class="pill ${DONE[x.status][0]}">${DONE[x.status][1]}</span>` : ""}${x.editable ? html`<button class="btn sm" data-act="edit" data-day="${x.date}">Modifier</button>` : ""}</div></div>`)}</div></section>
-      ${p ? html`<div class="stack s4">${d.suggestions?.length ? card("Suggestions", "", html`<div class="list">${d.suggestions.map(s => html`<div class="row" style="grid-template-columns:1fr"><span class="nm wrap"><b>${s.title}</b><span>${s.why}</span></span><button class="btn sm" style="justify-self:start" data-act="sug" data-title="${s.title}">Préparer ce changement</button></div>`)}</div>`) : ""}
-        ${d.history.length ? card("Historique des changements", "", html`<div class="list">${d.history.slice(0, 8).map(h => html`<div class="row" style="grid-template-columns:1fr"><span class="nm wrap"><b>${f.dayw(h.date)} : ${h.after}</b><span>au lieu de ${h.before} · ${h.reason}</span></span></div>`)}</div>`) : ""}</div>` : ""}
-    </div>`;
+    d = await api("plan");
+    const p = d.plan, head = top("Plan", "", tabs(TABS, "plan"));
+    if (!p || p.over) {
+      el.innerHTML = html`${head}<div class="stack"><section class="card empty"><h2>${p ? "Ton dernier plan est terminé" : "Pas encore de plan"}</h2><p class="lead">${p ? `${p.name}, jusqu'au ${f.day(p.end)}. Place au suivant : il partira de ce que tu cours vraiment en ce moment.` : "Dis ce que tu prépares et quels jours tu cours : l'app écrit toutes les séances, et tu les changes comme tu veux."}</p><div class="acts"><a class="btn pri" href="#/plan/nouveau">Créer mon plan</a>${d.coros ? html`<button class="btn" data-act="reread">Lire mon plan COROS</button>` : ""}</div></section>
+        ${d.week.days.some(x => x.done.length) ? html`<section><div class="ch" style="margin-bottom:10px"><h2>Cette semaine</h2><span class="aside">${f.km(d.week.done_km)}</span></div><div class="weeks">${weekRow({ ...d.week, no: "", current: true }, d, false)}</div></section>` : ""}</div>`;
+      put(); return;
+    }
+    const cal = d.calendar, ci = cal.findIndex(w => w.current), now = cal[ci], fo = d.follow, left = Math.max(0, Math.round((f.D(p.end) - f.D(d.today)) / 864e5)), past = cal.filter(w => w.past), next = cal.filter(w => !w.past);
+    el.innerHTML = html`${head}<div class="stack">
+      ${d.pending.length ? html`<section class="card" style="border-color:var(--accent)"><div class="ch"><div><h2>${f.plural(d.pending.length, "changement")} à envoyer</h2><p class="note">Ta montre garde l'ancien plan tant que tu n'as pas envoyé.</p></div><div class="acts"><button class="btn" data-act="drop">Tout annuler</button><button class="btn pri" data-act="push">Envoyer à COROS</button></div></div><div class="list">${d.pending.map(c => html`<div class="row" style="grid-template-columns:90px 1fr auto"><b>${f.dayw(c.date)}</b><span class="nm wrap"><b>${c.after}</b><span>au lieu de : ${c.before}</span></span><button class="btn sm" data-act="undo" data-day="${c.date}">Annuler</button></div>`)}</div></section>` : ""}
+      <section class="card"><div class="ch"><div><h2 style="font-size:19px;letter-spacing:-.02em">${p.name}</h2><p class="note">${now ? `Semaine ${now.no} sur ${cal.length}` : `Commence le ${f.day(p.start)}`} · ${left ? `encore ${f.plural(left, "jour")}` : "dernier jour"} · ${p.local ? "suivi dans l'app" : "synchronisé avec COROS"}</p></div><div class="acts"><button class="btn" data-act="days">Mes jours</button><button class="btn" data-act="bulk">Alléger ou charger</button><button class="btn" data-act="more" aria-label="Autres actions">${icon("dots")}</button></div></div>
+        ${road(cal, ci)}
+        <div class="trio"><div><span>Séances faites</span><b>${fo.due ? `${fo.done} / ${fo.due}` : `0 / ${fo.sessions}`}</b><em>${fo.due ? (fo.done >= fo.due * 0.9 ? "tu suis le plan" : fo.done >= fo.due * 0.6 ? "quelques manques" : "plan peu suivi") : "le plan commence"}</em></div>${now ? html`<div><span>Cette semaine</span><b>${f.num(now.done_km, now.done_km % 1 ? 1 : 0)} / ${f.num(now.planned_km)} km</b><em>${now.n_done} séance${now.n_done > 1 ? "s" : ""} sur ${now.n_planned}</em></div>` : html`<div><span>Première semaine</span><b>${f.km(cal[0].planned_km, 0)}</b><em>${f.plural(cal[0].n_planned, "séance")}</em></div>`}<div><span>Depuis le début</span><b>${f.km(fo.km, 0)}</b><em>${fo.km_due ? `pour ${f.km(fo.km_due, 0)} prévus` : ""}</em></div></div></section>
+      ${d.suggestions?.length ? card("Suggestions", "", html`<div class="list">${d.suggestions.slice(0, 2).map(s => html`<div class="row" style="grid-template-columns:1fr auto"><span class="nm wrap"><b>${s.title}</b><span>${s.why}</span></span><button class="btn sm" data-act="sug" data-title="${s.title}">${p.local ? "Appliquer" : "Préparer"}</button></div>`)}</div>`) : ""}
+      <div class="weeks">${past.length ? html`<button class="btn" style="align-self:flex-start" data-act="past">${keep.past ? "Masquer" : "Voir"} ${past.length > 1 ? `les ${past.length} semaines passées` : "la semaine passée"}</button>` : ""}${keep.past ? past.map(w => weekRow(w, d, true)) : ""}${next.map(w => weekRow(w, d, true))}</div></div>`;
     put();
-    const ws = d.weeks;
-    if (ws.some(x => x.done || x.planned)) plot($("#wks", el), { x: ws.map(x => x.start), height: 190, yfmt: v => f.num(v), mark: ws.findIndex(x => x.start === w.start), tipx: x => "Semaine du " + f.day(x), series: [{ name: "Prévu", type: "ghost", y: ws.map(x => x.planned), fmt: v => f.km(v, 0) }, { name: "Couru", type: "bar", color: "var(--c1)", y: ws.map(x => x.done), colors: ws.map(x => x.start === w.start ? "var(--c2)" : "var(--c1)"), fmt: v => f.km(v) }], tip: i => ws[i].phase || "", click: i => { week = ws[i].start; draw(); } });
   };
-  const changed = async () => { await refreshState(); await draw(); };
+  const changed = async () => { const y = scrollY; await refreshState(); await draw(); scrollTo(0, y); };
+  const at = day => d.calendar.flatMap(w => w.days).find(x => x.date === day);
   on(el, {
-    go: q => { week = q.v; draw(); }, edit: (q, b) => run(b, () => editor(q.day, changed)), bulk: () => bulkBox(d.week.start, changed),
+    open: (q, b) => run(b, () => { const x = at(q.day), c = x?.planned[+q.i]; return editor(planSource, q.day, +q.i, changed, { view: c, locked: !x?.editable || c?.race }); }),
+    add: (q, b) => run(b, () => editor(planSource, q.day, null, changed)), days: () => daysBox(d.run_days, d.long_day, changed), bulk: () => bulkBox((d.calendar.find(w => w.current) || d.calendar[0]).start, changed),
+    past: () => { keep.past = !keep.past; draw(); },
+    goto: async q => { if (d.calendar.find(w => w.start === q.v)?.past && !keep.past) { keep.past = true; await draw(); } $(`[data-week="${q.v}"]`, el)?.scrollIntoView({ behavior: "smooth", block: "start" }); },
     undo: (q, b) => run(b, async () => { await api("plan/pending?day=" + q.day, { method: "DELETE" }); await changed(); }), drop: (q, b) => run(b, async () => { await api("plan/pending", { method: "DELETE" }); await changed(); }),
-    push: async () => { if (d.plan?.local || await confirmBox("Envoyer à COROS ?", `${f.plural(d.pending.length, "jour")} de ton plan COROS ${d.pending.length > 1 ? "seront modifiés" : "sera modifié"}. Ta montre les recevra à sa prochaine synchronisation.`, "Envoyer")) job(() => api("plan/push", { method: "POST" }), d.plan?.local ? "Plan mis à jour." : "Plan COROS mis à jour."); },
-    sug: (q, b) => run(b, async () => { await api("plan/suggestion", { body: { title: q.title } }); toast("Changement préparé : relis-le, puis valide."); await changed(); window.scrollTo(0, 0); }),
+    push: async () => { if (await confirmBox("Envoyer à COROS ?", `${f.plural(d.pending.length, "jour")} de ton plan COROS ${d.pending.length > 1 ? "seront modifiés" : "sera modifié"}. Ta montre les recevra à sa prochaine synchronisation.`, "Envoyer")) job(() => api("plan/push", { method: "POST" }), "Plan COROS mis à jour."); },
+    sug: (q, b) => run(b, async () => kept(await api("plan/suggestion", { body: { title: q.title } }), "Changement fait.", changed)),
     reread: () => job(() => api("jobs/plan", { method: "POST" }), "Plan COROS relu."),
-    leave: async () => { if (await confirmBox("Quitter ce plan ?", "Les séances à venir disparaîtront du calendrier. Le plan reste dans tes brouillons et tes séances courues ne changent pas.", "Quitter le plan")) { await api("plan/leave", { method: "POST" }); week = null; await changed(); } },
+    more: () => dialog("Autres actions", html`<div class="list">${d.history.length ? html`<button class="row" style="grid-template-columns:1fr" data-k="hist"><span class="nm"><b>Historique des changements</b><span>${f.plural(d.history.length, "changement")}</span></span></button>` : ""}${d.coros && !d.plan.local ? html`<button class="row" style="grid-template-columns:1fr" data-k="reread"><span class="nm"><b>Relire le plan COROS</b><span>Si tu l'as modifié ailleurs</span></span></button>` : ""}<a class="row" style="grid-template-columns:1fr" href="#/plan/nouveau"><span class="nm"><b>Remplacer par un nouveau plan</b><span>Autre course, autre date</span></span></a>${d.plan.local ? html`<button class="row" style="grid-template-columns:1fr" data-k="leave"><span class="nm"><b class="down">Arrêter ce plan</b><span>Tes séances courues restent</span></span></button>` : ""}</div>`, (box, close) => box.addEventListener("click", async e => {
+      const k = e.target.closest("[data-k]")?.dataset.k;
+      if (k === "reread") { close(); job(() => api("jobs/plan", { method: "POST" }), "Plan COROS relu."); }
+      if (k === "hist") dialog("Historique des changements", html`<div class="list">${d.history.slice(0, 30).map(h => html`<div class="row" style="grid-template-columns:1fr"><span class="nm wrap"><b>${f.dayw(h.date)} : ${h.after}</b><span>au lieu de ${h.before} · ${h.reason}</span></span></div>`)}</div>`);
+      if (k === "leave") { close(); if (await confirmBox("Arrêter ce plan ?", "Les séances à venir disparaissent du calendrier. Tes séances courues ne changent pas, et tu peux reprendre ce plan plus tard.", "Arrêter le plan")) { await api("plan/leave", { method: "POST" }); await changed(); } }
+    })),
   });
+  dragDays(el, (day, i, to) => move(planSource, day, i, to, changed));
   await draw();
 }
+
+const span = s => { const a = f.D(s), b = f.D(f.addDays(s, 6)); return a.getMonth() === b.getMonth() ? `${a.getDate()} – ${f.dm(f.iso(b))}` : `${f.dm(s)} – ${f.dm(f.iso(b))}`; };
+// two hard days in a row, usually after a session was moved
+const hard = x => x.planned.some(c => !c.race && !/^(Footing|Récup|Reprise)/.test(c.kind));
+const tight = w => w.days.some((x, i) => i && hard(x) && hard(w.days[i - 1])) ? "2 jours durs d'affilée" : "";
+export const weekRow = (w, d, edit) => html`<section class="week ${w.current ? "cur" : ""}" data-week="${w.start}"><div class="wh"><b>${w.no ? `Semaine ${w.no}` : "En cours"}</b><span>${span(w.start)}</span><em>${w.done_km ? `${f.num(w.done_km, w.done_km % 1 ? 1 : 0)}${w.planned_km ? " / " + f.num(w.planned_km) : ""} km` : f.km(w.planned_km, 0)}</em>${w.phase ? html`<span>${w.phase}</span>` : ""}${!w.past && tight(w) ? html`<span class="warn" title="Garde un footing ou du repos entre deux séances dures.">${tight(w)}</span>` : ""}${w.planned_km && (w.done_km || w.current) ? html`<div class="bar2"><i style="width:${Math.min(100, w.done_km / w.planned_km * 100)}%"></i></div>` : ""}</div>${w.days.map(x => cell(x, { today: d.today, edit }))}</section>`;
