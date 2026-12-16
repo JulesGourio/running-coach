@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Settings
@@ -101,7 +100,7 @@ fun LoginScreen(url: String, back: String, close: () -> Unit) {
             sync.start()
         }
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize()) {
         androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.Filled.Close, "Fermer", tint = Pt.ink) }
             Text("Connexion à COROS", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Pt.ink)

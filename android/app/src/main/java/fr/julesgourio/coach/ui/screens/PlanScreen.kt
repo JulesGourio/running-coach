@@ -128,7 +128,7 @@ private fun NoPlan(d: JSONObject, p: JSONObject?, open: (Open) -> Unit) {
     val n = nav
     val act = actor
     Empty(if (p != null) "Ton dernier plan est terminé" else "Pas encore de plan",
-        if (p != null) "${p.str("name")}, jusqu'au ${day(p.str("end"))}. Place au suivant : il partira de ce que tu cours vraiment en ce moment."
+        if (p != null) "${p.str("name")} (jusqu'au ${day(p.str("end"))}). Place au suivant : il partira de ce que tu cours vraiment en ce moment."
         else "Dis ce que tu prépares et combien de fois tu cours : l'app écrit toutes les séances, et tu les changes comme tu veux.") {
         Btn("Créer mon plan", Kind.MAIN) { n.navigate(Routes.NEW_PLAN) }
         Btn("Choisir une séance type") { n.navigate(Routes.LIBRARY) }

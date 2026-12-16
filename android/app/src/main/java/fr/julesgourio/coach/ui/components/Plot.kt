@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -332,7 +333,8 @@ private fun DrawScope.halo(m: TextMeasurer, text: String, style: TextStyle, bg: 
     val t = m.measure(text, style)
     val at = Offset(right - t.size.width, top)
     drawText(t, bg, at, drawStyle = Stroke(4.dp.toPx(), join = StrokeJoin.Round))
-    drawText(t, topLeft = at)
+    // Fill said again: the stroke otherwise stays on the text paint and the text comes out as a blob
+    drawText(t, topLeft = at, drawStyle = Fill)
 }
 
 private fun DrawScope.xLabels(axis: Axis, f: Frame, m: TextMeasurer, small: TextStyle, strong: TextStyle, labels: ((Int) -> String)?, mark: Int) {

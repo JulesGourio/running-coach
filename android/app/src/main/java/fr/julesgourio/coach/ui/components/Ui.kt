@@ -1,5 +1,7 @@
 package fr.julesgourio.coach.ui.components
 
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -80,6 +82,9 @@ fun Note(text: String, modifier: Modifier = Modifier, color: Color = Pt.mute, al
 @Composable
 fun Eyebrow(text: String, modifier: Modifier = Modifier) = Text(text, modifier, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Pt.sub)
 
+/** Tabular figures, for numbers that line up. Not for all text: in Inter they also widen the hyphen. */
+val TNUM = TextStyle(fontFeatureSettings = "tnum")
+
 /** A figure with its unit, small, after it. */
 @Composable
 fun Big(value: String, unit: String? = null, size: Int = 40, modifier: Modifier = Modifier, color: Color = Pt.ink) {
@@ -89,7 +94,7 @@ fun Big(value: String, unit: String? = null, size: Int = 40, modifier: Modifier 
             append(value)
             if (unit != null) withStyle(SpanStyle(fontSize = (size * 0.48).sp, fontWeight = FontWeight.SemiBold, color = sub, letterSpacing = 0.sp)) { append(" $unit") }
         },
-        modifier, fontSize = size.sp, lineHeight = (size * 1.1).sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.03).em, color = color, maxLines = 1,
+        modifier, fontSize = size.sp, lineHeight = (size * 1.1).sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.03).em, style = LocalTextStyle.current.merge(TNUM), color = color, maxLines = 1,
     )
 }
 
@@ -183,7 +188,7 @@ fun Tiles(vararg items: Tile?, columns: Int = 2) {
                             if (t.help != null) Text("?", Modifier.size(15.dp).clip(CircleShape).background(Pt.chip), fontSize = 10.sp, lineHeight = 15.sp,
                                 fontWeight = FontWeight.Bold, color = Pt.mute, textAlign = TextAlign.Center)
                         }
-                        Text(t.value, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = if (t.onClick != null) Pt.link else Pt.ink)
+                        Text(t.value, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, style = LocalTextStyle.current.merge(TNUM), color = if (t.onClick != null) Pt.link else Pt.ink)
                         if (!t.under.isNullOrEmpty()) Text(t.under, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, color = t.tone.color())
                     }
                 }
@@ -203,7 +208,7 @@ fun Trio(vararg items: Triple<String, String, String?>?) {
             if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(line))
             Column(Modifier.weight(1f).padding(start = if (i > 0) 12.dp else 0.dp, end = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(label, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, color = Pt.mute)
-                Text(value, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, color = Pt.ink, maxLines = 1)
+                Text(value, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, style = LocalTextStyle.current.merge(TNUM), color = Pt.ink, maxLines = 1)
                 if (!under.isNullOrEmpty()) Text(under, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, color = Pt.sub)
             }
         }
@@ -351,7 +356,7 @@ fun Table(heads: List<String>, rows: List<List<String>>, bold: Int = -1, weights
             Line()
             Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 row.forEachIndexed { i, c ->
-                    Text(c, Modifier.weight(w[i]).padding(start = if (i > 0) 4.dp else 0.dp), fontSize = 13.sp, lineHeight = 17.sp,
+                    Text(c, Modifier.weight(w[i]).padding(start = if (i > 0) 4.dp else 0.dp), fontSize = 13.sp, lineHeight = 17.sp, style = if (i > 0) LocalTextStyle.current.merge(TNUM) else LocalTextStyle.current,
                         fontWeight = if (i == bold || marked(r)) FontWeight.SemiBold else FontWeight.Normal,
                         color = tone(r, i) ?: Pt.ink, textAlign = if (i == 0) TextAlign.Start else TextAlign.End)
                 }

@@ -30,7 +30,7 @@
 
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 var(--font);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 var(--font);-webkit-font-smoothing:antialiased}
 h1,h2,h3,p{margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
@@ -79,6 +79,8 @@ a.plain{color:inherit;text-decoration:none}a.plain:hover b{color:var(--accent-in
 .eyebrow{font-size:12px;font-weight:500;color:var(--sub)}
 .eyebrow+.big{margin-top:5px}
 .hero>.trio:last-child{margin-top:auto}
+/* tabular figures only where figures line up: in Inter they also widen the hyphen */
+.big,.mid,.trio b,.k>b,td:not(:first-child),.stepper output{font-variant-numeric:tabular-nums}
 .big{font-size:42px;font-weight:700;letter-spacing:-.035em;line-height:1.05}.big small{font-size:20px;font-weight:600;letter-spacing:-.01em;color:var(--sub);margin-left:3px}
 .mid{font-size:27px;font-weight:700;letter-spacing:-.025em;line-height:1.1}.mid small{font-size:14px;font-weight:500;color:var(--mute);letter-spacing:0}
 .pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:8px;font-weight:600;font-size:12.5px;white-space:nowrap;background:var(--chip);color:var(--sub)}

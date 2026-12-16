@@ -74,7 +74,7 @@ private fun Progress(d: JSONObject) {
         Table(listOf("Distance", "Estimation", "Allure", "Ton meilleur"), d.list("predictions").map { x ->
             val r = x.objOrNull("real")
             listOf(x.str("distance") ?: "", dur(x.num("estimate")), paceKm(x.num("pace")), r?.let { (if (it.bool("approx")) "≤ " else "") + dur(it.num("time")) } ?: "—")
-        }, bold = 1)
+        }, bold = 1, weights = listOf(1.35f, 1f, 1f, 1.05f))
         Note("« Ton meilleur » est retrouvé dans tes sorties, pas forcément couru à fond.")
     }
     Carte("Mes allures", "calculées sur ton niveau") {

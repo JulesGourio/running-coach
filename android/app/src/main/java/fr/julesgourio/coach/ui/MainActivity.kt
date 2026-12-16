@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
@@ -49,13 +50,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.work.WorkInfo
@@ -188,7 +187,8 @@ internal fun AppContent(
     }
     CompositionLocalProvider(LocalRefresh provides refresh, LocalSync provides sync, LocalNav provides nav, LocalActor provides actor) {
         Scaffold(bottomBar = { BottomBar(nav) }, snackbarHost = { SnackbarHost(snack) }, containerColor = Pt.bg) { padding ->
-            Column(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+            // the status bar stays clear: content scrolls under it otherwise
+            Column(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding()).statusBarsPadding()) {
                 if (sync.running) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pt.accent, trackColor = Pt.chip)
                 Graph(nav, Modifier.weight(1f))
             }
@@ -198,16 +198,19 @@ internal fun AppContent(
 
 @Composable
 private fun BottomBar(nav: NavHostController) {
-    val entry by nav.currentBackStackEntryAsState()
+    // the tab a screen such as Settings or an activity was opened from stays lit, and touching a tab already in the stack goes back to it:
+    // navigating to it would restore the saved stack, the open screen included
+    val stack by nav.currentBackStack.collectAsStateWithLifecycle()
+    val current = stack.lastOrNull { e -> TABS.any { it.route == e.destination.route } }?.destination?.route
     Column {
         HorizontalDivider(color = Pt.line)
         NavigationBar(containerColor = Pt.card, tonalElevation = 0.dp) {
             TABS.forEach { tab ->
-                val selected = entry?.destination?.hierarchy?.any { it.route == tab.route } == true
+                val selected = tab.route == current
                 NavigationBarItem(
                     selected = selected,
                     onClick = {
-                        if (selected) {
+                        if (stack.any { it.destination.route == tab.route }) {
                             nav.popBackStack(tab.route, inclusive = false)
                             return@NavigationBarItem
                         }

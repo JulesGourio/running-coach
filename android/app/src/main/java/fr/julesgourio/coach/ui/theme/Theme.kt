@@ -105,7 +105,7 @@ private val Inter = FontFamily(
 )
 
 private fun TextStyle.inter(weight: FontWeight? = null) = copy(
-    fontFamily = Inter, fontFeatureSettings = "tnum", fontWeight = weight ?: fontWeight, letterSpacing = 0.sp,
+    fontFamily = Inter, fontWeight = weight ?: fontWeight, letterSpacing = 0.sp,
 )
 
 private val Type = Typography().let { d ->

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -150,7 +149,7 @@ fun args(vararg pairs: Pair<String, Any?>): JSONObject = Engine.args(*pairs)
 @Composable
 fun Page(title: String, back: (() -> Unit)? = null, right: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().background(Pt.bg).verticalScroll(rememberScrollState())) {
-        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = if (back != null) 4.dp else 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        Row(Modifier.fillMaxWidth().padding(start = if (back != null) 4.dp else 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = Pt.ink) }
             Text(title, Modifier.weight(1f), fontSize = if (back != null) 20.sp else 26.sp, fontWeight = FontWeight.Bold, color = Pt.ink, maxLines = 2)
