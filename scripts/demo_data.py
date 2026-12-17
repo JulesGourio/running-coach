@@ -149,7 +149,6 @@ def camille() -> None:
     for k in range(40):
         d = TODAY - timedelta(weeks=39 - k)
         db.upsert_fitness(d.isoformat(), vo2max=48 + k // 10, threshold=round(296 - 0.35 * k), p5=1420 - 2 * k, p10=2960 - 4 * k, half=6600 - 9 * k, marathon=13900 - 18 * k)
-    service.add_vma_test(db, (TODAY - timedelta(days=16)).isoformat(), "6min", 1470 / 360, "test 6 min, 1470 m")
     gl.save_goal(db, {"kind": "course", "label": "Semi des Quais", "date": race.isoformat(), "distance_m": 21097, "target_s": 6120, "primary": True})
     gl.save_goal(db, {"kind": "regularite", "label": "Quatre sorties par semaine", "value": 4})
     gl.save_goal(db, {"kind": "trail", "label": "Trail des Crêtes", "date": (race + timedelta(weeks=14)).isoformat(), "distance_m": 32000, "ascent_m": 1600, "target_s": 15300})
