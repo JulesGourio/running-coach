@@ -14,11 +14,11 @@ const keep = { cat: "", vma: null, walk: false };
 const rest = r => (r || "—").replace(/^récup /, "").replace(/ \(~.*/, "").replace(/ (trottée|marchée).*/, "").replace("effort continu", "aucune");
 const paceText = w => w.fast ? f.pace(w.fast) + (w.slow && Math.round(w.slow) !== Math.round(w.fast) ? "–" + f.pace(w.slow) : "") : "ressenti";
 
-// What the VMA used here is, and why a ramp test gives more.
+// What the VMA used here is.
 function vmaNote(d) {
   const t = f.num(d.training_kmh, 1);
   if (d.typed) return html`Allures calculées pour <b>${f.num(d.vma_kmh, 1)} km/h</b>, la VMA que tu as saisie : seul cet écran change, ton plan garde ta VMA d'entraînement (${t} km/h).`;
-  return html`Allures calculées pour ta <b>VMA d'entraînement : ${t} km/h</b>${d.source ? ` (d'après ${d.source})` : ""}. ${d.ramp_kmh && d.ramp_kmh > d.training_kmh + 0.2 ? `Ta vitesse maximale atteinte en test progressif est plus haute (${f.num(d.ramp_kmh, 1)} km/h) : ` : "Une VMA de test progressif (VAMEVAL, Léger) est souvent plus haute : "}elle mesure une vitesse tenue une minute en fin de test, alors qu'une répétition de 3 à 5 min se court plutôt vers 95 % de cette valeur. Les séances s'appuient donc sur ce que tu tiens vraiment.`;
+  return html`Allures calculées pour ta <b>VMA d'entraînement : ${t} km/h</b>${d.source ? ` (d'après ${d.source})` : ""}.`;
 }
 
 function use(w, d, coros) {

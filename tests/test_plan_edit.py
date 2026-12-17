@@ -136,7 +136,7 @@ def test_swap_exchanges_two_days_rest_included():
     assert a["after"] == [pe.REST] and b["after"] == [vma]
 
 
-def test_typed_in_ramp_test_vma_is_not_used_for_paces(tmp_path, monkeypatch):
+def test_typed_in_vma_is_kept_apart_from_field_tests(tmp_path, monkeypatch):
     from coach import service
     monkeypatch.setenv("COACH_DATA_DIR", str(tmp_path))
     db = DB(tmp_path / "coach.db")

@@ -195,7 +195,7 @@ private fun TestSheet(d: JSONObject, close: () -> Unit) {
     Sheet("Ajouter un test de VMA", close) {
         Chips { kinds.keys().forEach { k -> Chip(kinds.optString(k).substringBefore(" ("), on = kind == k) { kind = k } } }
         Note(kinds.optString(kind))
-        if (kind == "manuel") Note("Une VMA de test progressif n'est jamais utilisée pour tes allures : elle surestime souvent ce qui se tient en fractionné. Elle sert de repère.")
+        if (kind == "manuel") Note("Cette VMA remplace celle de COROS pour tes allures et ton plan, sans limite de durée. Supprime-la de la liste pour revenir à COROS.")
         Note("Jour du test")
         DayPicker((0..20).map { addDays(today(), -it) }, on) { on = it }
         if (kind != "manuel") Field("Distance (m)", dist, number = true) { dist = it }

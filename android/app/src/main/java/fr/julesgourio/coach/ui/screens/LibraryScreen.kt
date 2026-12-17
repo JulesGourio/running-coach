@@ -25,15 +25,11 @@ private fun paceText(w: JSONObject): String {
 private fun rest(r: String?): String = (r ?: "—").removePrefix("récup ").replace(Regex(" \\(~.*"), "")
     .replace(Regex(" (trottée|marchée).*"), "").replace("effort continu", "aucune")
 
-/** What the VMA used here is, and why a ramp test gives more. */
+/** What the VMA used here is. */
 private fun vmaNote(d: JSONObject): String {
     val t = num(d.num("training_kmh"), 1)
     if (d.bool("typed")) return "Allures calculées pour ${num(d.num("vma_kmh"), 1)} km/h, la VMA que tu as saisie : seul cet écran change, ton plan garde ta VMA d'entraînement ($t km/h)."
-    val ramp = d.num("ramp_kmh")
-    return "Allures calculées pour ta VMA d'entraînement : $t km/h${d.str("source")?.let { " (d'après $it)" } ?: ""}. " +
-        (if (ramp != null && ramp > (d.num("training_kmh") ?: 0.0) + 0.2) "Ta vitesse maximale atteinte en test progressif est plus haute (${num(ramp, 1)} km/h) : "
-        else "Une VMA de test progressif (VAMEVAL, Léger) est souvent plus haute : ") +
-        "elle mesure une vitesse tenue une minute en fin de test, alors qu'une répétition de 3 à 5 min se court plutôt vers 95 % de cette valeur. Les séances s'appuient donc sur ce que tu tiens vraiment."
+    return "Allures calculées pour ta VMA d'entraînement : $t km/h${d.str("source")?.let { " (d'après $it)" } ?: ""}."
 }
 
 /** The catalogue of typical sessions: paces and % of VMA for this athlete, then on the calendar, in the plan or on COROS. */

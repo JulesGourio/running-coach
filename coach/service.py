@@ -189,17 +189,27 @@ def progress(db: DB, s: Settings) -> dict:
     seuil = (1000 / a.threshold_pace) / prog.THRESHOLD_VMA_FRACTION if a.threshold_pace else None
     test = latest_vma_test(db, today, functional=True)
 
+    def coros_vma(end: date) -> float | None:
+        """The VMA COROS gives (its VO2max over 3.5, the usual conversion), as of a date."""
+        rows = [f for f in fit if f.get("vo2max") and f["date"][:10] <= end.isoformat()]
+        return (rows[-1]["vo2max"] / 3.5) / 3.6 if rows else None
+
     def retained(end: date) -> tuple[float | None, str, dict]:
-        """Training VMA at a date, the one every pace is computed from: a recent functional field test (6 minutes
-        or a timed effort), else the speeds really held in the best sessions, else the heart rate / speed line, else
-        threshold pace. A value typed in (a ramp test like the VAMEVAL) is shown but not used: a ramp test ends on a
-        sprint and overstates what can be held in 1 km reps."""
+        """Training VMA at a date, the one every pace is computed from: the value the athlete typed in (never expires),
+        else a recent field test (6 minutes or timed effort), else the VMA COROS gives. Repetitions say little about
+        capacity (they are rarely run flat out), so without COROS they only come after: the speeds really held in the
+        best sessions, then the heart rate / speed line, then threshold pace."""
+        typed = latest_vma_test(db, end, kinds=("manuel",))
         t = latest_vma_test(db, end, functional=True)
         paces = prog.estimate_vma(proofs, a.threshold_pace, end)
         cardio = prog.vma_from_hr_fits(hr_fits, a.hr_max, end)
         detail = {"paces": paces, "cardio": cardio}
+        if typed:
+            return typed["vma"], "saisie", detail
         if t:
             return t["vma"], "test", detail
+        if c := coros_vma(end):
+            return c, "coros", detail
         if paces:
             return paces["vma"], "allures", detail
         if cardio:
@@ -258,7 +268,7 @@ def progress(db: DB, s: Settings) -> dict:
             "prediction_series": series, "projection": proj, "chance": chance}
 
 
-VMA_SOURCES = {"test": "ton test", "allures": "tes meilleures séances", "cardio": "cardio", "seuil": "allure seuil"}
+VMA_SOURCES = {"saisie": "la VMA que tu as saisie", "coros": "COROS", "test": "ton test", "allures": "tes meilleures séances", "cardio": "cardio", "seuil": "allure seuil"}
 TEST_VALID_DAYS = 70
 
 

@@ -67,6 +67,15 @@ def test_end_to_end_views(tmp_path):
     assert ov["predictions_s"]["COROS"] == 2606
     assert {p["status"] for p in service.plan_view(db, s)} == {"faite", "à venir"}
 
+    # the VMA is COROS's (VO2max / 3.5), whatever the sessions say; a typed-in value comes first and never expires
+    vma = service.progress(db, s)["vma"]
+    assert vma["source"] == "coros" and abs(vma["retenue"] * 3.6 - 60 / 3.5) < 1e-6
+    service.add_vma_test(db, (today - timedelta(days=300)).isoformat(), "manuel", 16.5 / 3.6, "VMA saisie 16,5 km/h")
+    vma = service.progress(db, s)["vma"]
+    assert vma["source"] == "saisie" and abs(vma["retenue"] * 3.6 - 16.5) < 1e-6
+    service.delete_vma_test(db, (today - timedelta(days=300)).isoformat())
+    assert service.progress(db, s)["vma"]["source"] == "coros"
+
     db.save_verdict("a1", "Séance parfaite.", 9.5)
     detail = service.session_detail(db, "a1", with_records=True)
     assert detail["coach_verdict"]["text"] == "Séance parfaite." and len(detail["laps"]) == 14

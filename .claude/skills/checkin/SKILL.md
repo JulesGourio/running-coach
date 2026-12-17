@@ -12,11 +12,11 @@ Données : connecteur COROS (`mcp__COROS__*`). Charge ces outils avec ToolSearch
 
 - Dashboard : `settings/athlete` (profil, objectif), les 3 derniers `reports` (tri `createdAt` décroissant), les `changes` récents (modifications faites depuis la page).
 - COROS :
-  - `queryFitnessAssessmentOverview` (VO2max, allure seuil, prédictions)
-  - `queryRecoveryStatus`
-  - `queryTrainingLoadAssessment` avec `days: 14`
+  - `queryEvoLab` section `overview` (VO2max, allure seuil, prédictions)
+  - `queryEvoLab` section `recovery`
+  - `queryEvoLab` section `trainingLoad` avec `days: 14`
   - `querySportRecords` sur les 8 derniers jours, codes course `[100,101,102,103]`
-  - `querySleepHrv`, `querySleepOverview` et `queryRestingHeartRate` sur 7 jours
+  - `querySleepHrv`, `querySleepOverview` et `queryDailyHealthData` (`metrics=heartRate`) sur 7 jours
   - `queryTrainingPlanLibrary` pour le plan en cours (ligne `execution`, `editable`), puis `queryTrainingPlanDetails` sur la semaine écoulée et sur les 14 prochains jours.
 
 Si les outils du serveur local `running-coach` sont disponibles (session Claude Code dans VS Code) :
