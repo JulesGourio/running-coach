@@ -83,7 +83,7 @@ private fun Data(d: JSONObject, state: JSONObject?) {
         Note("Pour passer de l'ordinateur au téléphone : lance « coach export » sur le PC, puis importe le fichier ici. La copie remplace les données de cet appareil.")
         Acts {
             Btn("Importer une copie") { restore.launch(arrayOf("application/zip", "application/octet-stream")) }
-            Btn("Enregistrer une copie") { save.launch("carnet-de-course.zip") }
+            Btn("Enregistrer une copie") { save.launch("running-coach.zip") }
         }
     }
 }

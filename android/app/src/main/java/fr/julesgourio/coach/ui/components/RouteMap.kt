@@ -93,7 +93,7 @@ private object TileServer {
             gate.withPermit {
                 try {
                     val c = URL("https://tile.openstreetmap.org/$k.png").openConnection() as HttpURLConnection
-                    c.setRequestProperty("User-Agent", "CarnetDeCourse/1.0 (Android)")
+                    c.setRequestProperty("User-Agent", "RunningCoach/1.0 (Android)")
                     c.connectTimeout = 8000; c.readTimeout = 8000
                     c.inputStream.use { BitmapFactory.decodeStream(it) }?.asImageBitmap()?.also { b -> synchronized(cache) { cache[k] = b } }
                 } catch (e: Exception) {

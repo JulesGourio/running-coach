@@ -63,7 +63,7 @@ class CoachWidget : GlanceAppWidget() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (data == null) {
-                    Line("Carnet de course", Color.White, 15, true)
+                    Line("Running Coach", Color.White, 15, true)
                     Line("Ouvre l'app pour commencer", SUB, 12)
                 } else Content(data)
             }

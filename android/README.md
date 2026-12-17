@@ -1,4 +1,4 @@
-# Carnet de course sur Android
+# Running Coach sur Android
 
 La même app que sur l'ordinateur, entière sur le téléphone : les cinq onglets (Aujourd'hui, Plan, Objectif, Séances, Progrès), les
 séances types, la création et les changements de plan, la connexion à COROS. Le moteur est le paquet Python `coach` du dépôt,
