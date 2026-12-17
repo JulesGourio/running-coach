@@ -30,14 +30,16 @@ android {
     // ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD (GitHub secrets in CI) to sign every build with your own key, so a new
     // APK updates the app instead of requiring an uninstall that would erase its data. Without them, Android's
     // standard debug key is used. See android/README.md.
-    val keystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+    // a secret that is not set reaches the build as an empty string in CI: empty counts as missing
+    fun env(k: String) = System.getenv(k)?.takeIf { it.isNotBlank() }
+    val keystorePath = env("ANDROID_KEYSTORE_FILE")
     signingConfigs {
         if (keystorePath != null) {
             create("coach") {
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "coach"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                storePassword = env("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = env("ANDROID_KEY_ALIAS") ?: "coach"
+                keyPassword = env("ANDROID_KEY_PASSWORD") ?: env("ANDROID_KEYSTORE_PASSWORD")
             }
         }
     }
