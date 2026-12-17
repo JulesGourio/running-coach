@@ -56,3 +56,34 @@ def test_inconsistent_parameters_are_refused():
     for bad in ({"weeks": 2}, {"run_days": [1]}, {"start_km": 60, "peak_km": 40}, {"program": "sprint"}):
         with pytest.raises(pe.PlanError):
             pb.build(pb.Params(**{"name": "x", "race_date": date(2027, 5, 30), "weeks": 8, **bad}))
+
+
+def test_days_are_chosen_when_they_do_not_matter():
+    assert pb.pick_days(3, list(range(7)), 6) == [1, 3, 6]
+    assert pb.pick_days(5, list(range(7)), 6) == [1, 2, 3, 5, 6]
+    assert pb.pick_days(4, list(range(7)), 5) == [0, 1, 3, 5]  # the same week, turned around a Saturday long run
+    for n in range(2, 8):
+        days = pb.pick_days(n, list(range(7)), 6)
+        assert len(days) == n and 6 in days
+    assert pb.pick_days(3, [0, 2, 4, 5, 6], 6, prefer=[2, 4, 6]) == [2, 4, 6]  # the days already used, if as good
+
+
+def test_runs_a_week_grow_from_start_to_end():
+    p = pb.Params(name="x", goal="Semi-marathon", distance_m=21097, race_date=date(2027, 3, 28), weeks=15, any_days=True,
+                  sessions_start=4, sessions_end=6, start_km=30, peak_km=55, vma=15.8 / 3.6, threshold_pace=262)
+    asked = pb.sessions_per_week(p)
+    assert asked[0] == 4 and max(asked) == 6 and asked[-1] < 6 and asked[-2] < 6  # taper and race week are lighter
+    assert asked[3] <= asked[4]  # an easier week never has more runs than the next one
+    plan = pb.build(p)
+    assert plan["sessions"][0] >= 3 and max(plan["sessions"]) == 6
+    assert "De 4 à 6 sorties par semaine" in plan["overview"]
+    for cs in plan["days"].values():
+        for c in cs:
+            assert pe.validate(c) == []
+            if c["courseName"].startswith("Footing"):
+                assert pe.course_km(c) >= 4  # many runs never mean footings of 2 km
+
+
+def test_more_runs_than_days_is_refused():
+    with pytest.raises(pe.PlanError):
+        pb.build(pb.Params(name="x", race_date=date(2027, 5, 30), weeks=8, run_days=[1, 3, 6], sessions_start=3, sessions_end=5))

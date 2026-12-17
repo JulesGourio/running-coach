@@ -204,23 +204,9 @@ def vma_from_hr_fits(fits: list[tuple[date, dict]], hr_max: float, end: date, wi
     return {"vma": at(f, HR_AT_VMA), "vma_at_max": at(f, 1.0), "vma_at_95": at(f, 0.95), "date": d.isoformat(), "r2": f["r2"]}
 
 
-TEST_KINDS = {
-    "6min": "Test de 6 minutes (distance parcourue)",
-    "effort": "Effort chronométré à fond (distance et temps, ex. 1500 m, 3000 m, 5 km)",
-    "manuel": "VMA d'un test progressif (VAMEVAL, navette…) : gardée pour info, pas utilisée pour les allures",
-}
-
-
-def vma_from_test(kind: str, distance_m: float | None = None, time_s: float | None = None, kmh: float | None = None) -> float:
-    """VMA in m/s from a field test: 6-minute test (distance / 360 s), a maximal timed effort (speed divided by
-    the fraction of VMA sustainable over that duration), or a known value."""
-    if kind == "6min":
-        return distance_m / 360
-    if kind == "effort":
-        return distance_m / time_s / race_vma_fraction(time_s)
-    if kind == "manuel":
-        return kmh / 3.6
-    raise ValueError(kind)
+def vma_from_typed(kmh: float) -> float:
+    """VMA in m/s from the value typed in (km/h)."""
+    return kmh / 3.6
 
 
 def projection_from_current(current: float, series: list[tuple[date, float]], target_day: date, today: date,

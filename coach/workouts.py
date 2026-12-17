@@ -37,6 +37,12 @@ class Workout:
     ladder: tuple = field(default_factory=tuple)  # pyramids: ((metres, %VMA lo, %VMA hi, recovery s), ...)
 
 
+# Intensities in % of the training VMA (the one held in reps, not a ramp-test value). Each line stays at or under what a
+# well-run rep of that length is run at (metrics.progress.REP_VMA_FRACTION: 400 m ~105 %, 1000 m ~98 %), so the last
+# rep can be run like the first. Total fast time is kept near 15-20 minutes for the VMA sessions, written for about
+# 50 km a week: around the time a runner holds VMA in one go (Billat: about 4 to 10 minutes, 6 on average) summed over
+# reps with a recovery about as long as the rep (Billat's 30/30, Daniels' interval rules). `fit_to_volume` takes reps
+# away below that volume.
 CATALOG = [
     Workout("15-15", "Fractionné court", "15/15", 10, "s", 15, "vma", 105, 110, 15, sets=2, set_rec_s=180,
             objective="Vitesse maximale aérobie avec très peu d'accumulation : idéal pour démarrer la VMA."),
@@ -49,15 +55,15 @@ CATALOG = [
     Workout("200", "Fractionné court", "200 m", 12, "m", 200, "vma", 105, 110, 45,
             objective="Vitesse et économie de course, peu de fatigue."),
     Workout("300", "Fractionné court", "300 m", 10, "m", 300, "vma", 103, 107, 60),
-    Workout("400", "Fractionné court", "400 m", 10, "m", 400, "vma", 100, 105, 75,
+    Workout("400", "Fractionné court", "400 m", 10, "m", 400, "vma", 98, 103, 90,
             objective="La référence de la VMA courte."),
     Workout("500", "Fractionné court", "500 m", 8, "m", 500, "vma", 100, 103, 90),
-    Workout("600", "Fractionné long", "600 m", 8, "m", 600, "vma", 97, 100, 120),
+    Workout("600", "Fractionné long", "600 m", 7, "m", 600, "vma", 96, 100, 120),
     Workout("800", "Fractionné long", "800 m", 6, "m", 800, "vma", 96, 100, 120,
             objective="VMA longue : endurance à haute intensité, clé du 5 km au semi."),
-    Workout("1000", "Fractionné long", "1000 m", 6, "m", 1000, "vma", 95, 98, 120,
+    Workout("1000", "Fractionné long", "1000 m", 5, "m", 1000, "vma", 94, 97, 120,
             objective="Temps long à haute intensité : la base du 5 km et du 10 km."),
-    Workout("1200", "Fractionné long", "1200 m", 5, "m", 1200, "vma", 93, 96, 150),
+    Workout("1200", "Fractionné long", "1200 m", 4, "m", 1200, "vma", 93, 96, 150),
     Workout("1500", "Fractionné long", "1500 m", 4, "m", 1500, "vma", 91, 94, 150),
     Workout("3min", "Fractionné long", "3 min", 6, "s", 180, "vma", 96, 100, 120),
     Workout("4min", "Fractionné long", "4 min", 5, "s", 240, "vma", 94, 97, 120),
@@ -234,11 +240,13 @@ def summary(w: Workout, vma: float, threshold_pace: float, goal_pace: float, eas
     return {"pace": (lo, hi), "per_rep": per, "rec": rec_txt, "rec_s": rec_s, "rec_m": rec_m, "work_m": work_m, "work_s": work_s, "total_m": total_m, "total_s": total_s}
 
 
-def fit_to_volume(w: Workout, week_km: float, vma: float, threshold_pace: float, goal_pace: float, share: float = 0.18) -> Workout:
+def fit_to_volume(w: Workout, week_km: float, vma: float, threshold_pace: float, goal_pace: float, share: float | None = None) -> Workout:
     """Fewer reps (or a shorter block) when the hard part would be more than `share` of the week's distance: the
-    catalogue is written for about 50 km a week."""
+    catalogue is written for about 50 km a week. By default 12 % for VMA work and 18 % for threshold and race pace
+    (Daniels puts the limits at about 8 % and 10 % of the week; a little more here, for runners who run little)."""
     if w.ladder or w.category == "Reprise" or not week_km:
         return w
+    share = share or (0.12 if w.intensity == "vma" else 0.18)
     lo, hi = pace_range(w, vma, threshold_pace, goal_pace)
     one = w.value if w.unit == "m" else w.value * 2000 / (lo + hi)
     allowed = share * week_km * 1000 / (one * w.sets)
@@ -253,3 +261,37 @@ def fit_to_volume(w: Workout, week_km: float, vma: float, threshold_pace: float,
 
 def customise(w: Workout, **changes) -> Workout:
     return replace(w, **{k: v for k, v in changes.items() if v is not None})
+
+
+def vma_pct(w: Workout, vma: float, threshold_pace: float, goal_pace: float, easy: tuple[int, int] | None = None) -> tuple[float, float] | None:
+    """Intensity of the work part in % of VMA, (low, high): as written for VMA work, from the pace for threshold and race
+    pace; None for hills (run by feel)."""
+    if w.ladder:
+        return min(a for _, a, _, _ in w.ladder), max(b for _, _, b, _ in w.ladder)
+    if w.intensity == "vma":
+        return w.lo, w.hi
+    if w.intensity == "cote":
+        return None
+    lo, hi = easy if w.intensity == "facile" and easy else pace_range(w, vma, threshold_pace, goal_pace)
+    return round(1000 / hi / vma * 100, 1), round(1000 / lo / vma * 100, 1)
+
+
+LEVELS = {-1: "Plus facile", 0: "Normal", 1: "Plus dur"}
+
+
+def at_level(w: Workout, level: int) -> Workout:
+    """The same session a notch easier (-1) or harder (+1): for VMA work 3 points of VMA slower and a fifth fewer reps,
+    or 2 points faster and a rep or two more; for threshold and race pace, 5 s/km slower or 4 s/km faster."""
+    if not level or w.category == "Reprise":
+        return w
+    if w.ladder:
+        d = -3 if level < 0 else 2
+        return replace(w, ladder=tuple((m, a + d, b + d, r) for m, a, b, r in w.ladder))
+    reps = w.reps if w.reps == 1 else max(2, min(20, round(w.reps * (0.8 if level < 0 else 1.15))))
+    if w.intensity == "vma":
+        d = -3 if level < 0 else 2
+        return replace(w, lo=w.lo + d, hi=w.hi + d, reps=reps)
+    if w.intensity in ("seuil", "objectif"):
+        d = 5 if level < 0 else -4
+        return replace(w, lo=w.lo + d, hi=w.hi + d, reps=reps)
+    return replace(w, reps=reps)  # hills: run by feel, only the number of reps changes

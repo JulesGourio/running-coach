@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Carnet de course</string>
+    <string name="app_name">Running Coach</string>
     <string name="share_label">Analyser la séance</string>
     <string name="widget_description">Forme du jour, séance prévue et kilomètres de la semaine</string>
 </resources>

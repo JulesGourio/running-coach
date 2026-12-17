@@ -41,7 +41,9 @@ def build(db: DB, s: Settings, week_start: date) -> dict:
     iso = lambda d: d.isoformat()  # noqa: E731
 
     # done vs planned
-    plan_days = {d["date"]: d for d in db.plan_days(iso(ws), iso(we))}
+    from coach import plans
+    counts = plans.Days(db)
+    plan_days = {d["date"]: d for d in db.plan_days(iso(ws), iso(we)) if counts(d["date"])}
     done = service.sessions_between(db, iso(ws), iso(we))
     done_by_day: dict[str, list] = {}
     for x in done:

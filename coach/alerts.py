@@ -6,6 +6,7 @@ import statistics
 from datetime import date, timedelta
 
 from coach import profile as pf
+from coach import plans
 from coach.config import Settings
 from coach.db import DB
 
@@ -33,8 +34,9 @@ def alerts(db: DB, s: Settings, today: date | None = None) -> list[dict]:
     target = pf.load(db).sleep_target_min
 
     # upcoming hard session (plan) in the next 2 days
-    upcoming = [d for d in db.plan_days(today.isoformat(), (today + timedelta(days=2)).isoformat())
-                if any(pe.is_quality_course(c, a.threshold_pace) or pe.course_km(c) * 1000 >= a.long_run_m for c in pe.day_courses(d))
+    counts = plans.Days(db)
+    upcoming = [d for d in db.plan_days(today.isoformat(), (today + timedelta(days=2)).isoformat()) if counts(d["date"])
+                and any(pe.is_quality_course(c, a.threshold_pace) or pe.course_km(c) * 1000 >= a.long_run_m for c in pe.day_courses(d))
                 and not pe.day_is_done(d)]
     upto = today.isoformat()
     nights = [n for n in db.sleep((today - timedelta(days=4)).isoformat()) if n["date"] <= upto][-3:]

@@ -217,3 +217,19 @@ def test_gradle_leaves_the_pc_modules_out():
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
     for m in PC_MODULES:
         assert f'"{m.removeprefix("coach.").replace(".", "/")}.py"' in gradle
+
+
+def test_the_phone_puts_a_typical_session_on_the_calendar_and_switches_a_plan_off(phone):
+    day = (TODAY + timedelta(days=2)).isoformat()
+    lib = ok("library")
+    assert lib["items"][0]["pct"] and lib["training_kmh"]
+    prev = ok("free_preview", params={"key": "1000", "level": 1})["course"]
+    assert prev["vma_pct"]
+    row = ok("free_add", day=day, params={"key": "1000"})
+    assert [x["id"] for x in ok("free")["items"]] == [row["id"]]
+    check = ok("free_coros", where="date", day=day, sid=row["id"])  # only checked: nothing goes without keep=True
+    assert check["date"] == day and check["name"]
+    ok("free_delete", sid=row["id"])
+    assert ok("free")["items"] == []
+    assert ok("plans") == {"plans": []}
+    assert not call("plan_count", ref="nope", what="resume")["ok"]

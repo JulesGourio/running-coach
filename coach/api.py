@@ -194,9 +194,8 @@ def post_athlete(name: str = Body(..., embed=True, max_length=60)):
 
 
 @app.post("/api/vma-tests")
-def post_test(c: Ctx = C, kind: str = Body(...), day: str = Body(...), distance_m: float | None = Body(None), time_s: float | None = Body(None),
-              kmh: float | None = Body(None)):
-    return actions.add_vma_test(c[1], kind, day, distance_m, time_s, kmh)
+def post_test(c: Ctx = C, day: str = Body(...), kmh: float | None = Body(None)):
+    return actions.add_vma_test(c[1], day, kmh)
 
 
 @app.delete("/api/vma-tests/{day}")
@@ -230,8 +229,9 @@ def post_bulk(c: Ctx = C, scope: str = Body("week", pattern="^(week|rest)$"), we
 
 
 @app.post("/api/plan/days")
-def post_days(c: Ctx = C, run_days: list[int] = Body(...), long_day: int = Body(6, ge=0, le=6), keep: bool = Body(False)):
-    return actions.plan_days(c[1], c[0], run_days, long_day, keep)
+def post_days(c: Ctx = C, run_days: list[int] = Body([]), long_day: int = Body(6, ge=0, le=6), keep: bool = Body(False),
+              sessions: int | None = Body(None, ge=2, le=7), sessions_end: int | None = Body(None, ge=2, le=7), any_days: bool = Body(False)):
+    return actions.plan_days(c[1], c[0], run_days, long_day, keep, sessions, sessions_end, any_days)
 
 
 @app.post("/api/plan/target")
@@ -306,6 +306,65 @@ def start_draft(draft_id: str, c: Ctx = C, where: str = Body(..., embed=True, pa
 @app.get("/api/library")
 def get_library(c: Ctx = C, vma: float | None = None, walk: bool = False):
     return jsonable(plan_ops.library(c[1], c[0], vma, walk))
+
+
+# ---- sessions outside the plan ------------------------------------------------------------------------------
+
+@app.get("/api/plans")
+def get_plans(c: Ctx = C):
+    from coach import plans
+    return {"plans": plans.view(c[1])}
+
+
+@app.post("/api/plans/{ref}")
+def post_plan_count(ref: str, c: Ctx = C, what: str = Body(..., pattern="^(follow|abandon|resume)$"), value: bool | str | None = Body(None)):
+    """Whether runs are compared to this plan; the runs of its days are then analysed again, in the background."""
+    from coach.sync import analyze
+    s, db = c
+    plan, span = actions.plan_count(db, s, ref, what, value)
+    try:
+        job = jobs.start(s.athlete, "Recalcul des analyses", lambda log: analyze(s, db, log=log, only=span))["id"]
+    except jobs.Busy:
+        job = None
+    return {"plan": plan, "job": job}
+
+
+@app.get("/api/free")
+def get_free(c: Ctx = C):
+    return jsonable(actions.free_list(c[1], c[0]))
+
+
+@app.post("/api/free/preview")
+def post_free_preview(c: Ctx = C, params: dict = Body(..., embed=True)):
+    return jsonable(actions.free_preview(c[1], c[0], params))
+
+
+@app.post("/api/free")
+def post_free(c: Ctx = C, day: str = Body(...), params: dict = Body(...)):
+    return jsonable(actions.free_add(c[1], c[0], day, params))
+
+
+@app.put("/api/free/{sid}")
+def put_free(sid: str, c: Ctx = C, day: str | None = Body(None), params: dict | None = Body(None)):
+    return jsonable(actions.free_update(c[1], c[0], sid, day, params))
+
+
+@app.delete("/api/free/{sid}")
+def del_free(sid: str, c: Ctx = C):
+    from coach import free
+    free.delete(c[1], sid)
+    return {"ok": True}
+
+
+@app.post("/api/free/coros")
+def post_free_coros(c: Ctx = C, where: str = Body(..., pattern="^(date|library)$"), day: str | None = Body(None), params: dict | None = Body(None),
+                    sid: str | None = Body(None), keep: bool = Body(False)):
+    """Checks what would go to COROS; with `keep`, sends it (once) in the background."""
+    s, db = c
+    check = actions.free_coros(db, s, where, day, params, sid)
+    if not keep:
+        return check
+    return {"job": jobs.start(s.athlete, "Envoi à COROS", lambda log: actions.free_coros(db, s, where, day, params, sid, keep=True))["id"]}
 
 
 # ---- race day -----------------------------------------------------------------------------------------------

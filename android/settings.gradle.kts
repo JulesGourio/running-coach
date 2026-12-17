@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CarnetDeCourse"
+rootProject.name = "RunningCoach"
 include(":app")

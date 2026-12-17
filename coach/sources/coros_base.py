@@ -79,13 +79,13 @@ class CorosTools:
         return dest
 
     async def fitness(self) -> dict | None:
-        return parsers.parse_fitness(await self.call("queryFitnessAssessmentOverview"))
+        return parsers.parse_fitness(await self.call("queryEvoLab", {"section": "overview"}))
 
     async def recovery(self) -> dict | None:
-        return parsers.parse_recovery(await self.call("queryRecoveryStatus"))
+        return parsers.parse_recovery(await self.call("queryEvoLab", {"section": "recovery"}))
 
     async def load(self, days: int = 30) -> list[dict]:
-        return parsers.parse_load(await self.call("queryTrainingLoadAssessment", {"days": days}))
+        return parsers.parse_load(await self.call("queryEvoLab", {"section": "trainingLoad", "days": days}))
 
     async def hrv(self, start: str, end: str) -> list[dict]:
         return parsers.parse_hrv(await self.call("querySleepHrv", {"startDate": start, "endDate": end, "days": 7}))
@@ -97,7 +97,7 @@ class CorosTools:
         return parsers.parse_sleep_full(await self.call("querySleepOverview", {"startDate": start, "endDate": end}))
 
     async def rhr(self, days: int = 30) -> list[dict]:
-        return parsers.parse_rhr(await self.call("queryRestingHeartRate", {"days": days}))
+        return parsers.parse_rhr(await self.call("queryDailyHealthData", {"metrics": "heartRate", "days": days}))
 
     async def plan(self) -> dict | None:
         return parsers.parse_plan_library(await self.call("queryTrainingPlanLibrary"))

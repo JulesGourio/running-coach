@@ -25,7 +25,7 @@ def context(db: DB, s: Settings) -> dict:
     goal = pr["goal"]
     paces = pe.default_paces(a, vma, goal.target_s if goal else None, pr["distance_m"])
     return {"a": a, "vma": vma, "threshold": a.threshold_pace, "goal_pace": sum(paces["allure"]) / 2, "paces": paces, "goal": goal,
-            "race": gl.distance_label(pr["distance_m"])}
+            "race": gl.distance_label(pr["distance_m"]), "vma_info": pr["vma"]}
 
 
 def day_row(db: DB, day: str) -> dict:
@@ -75,16 +75,26 @@ def custom_workout(prm: dict) -> wk.Workout:
         w = wk.by_key(prm["key"])
     except (StopIteration, KeyError):
         raise pe.PlanError("Séance inconnue.") from None
+    level = int(prm.get("level") or 0)
+    if level not in wk.LEVELS:
+        raise pe.PlanError("Difficulté inconnue.")
     if w.ladder or w.category == "Reprise":
-        return w
+        return wk.at_level(w, level)
     num = {k: float(prm[k]) for k in ("value", "lo", "hi", "rec", "set_rec_s") if prm.get(k) not in (None, "")}
     ints = {k: int(prm[k]) for k in ("reps", "sets") if prm.get(k) not in (None, "")}
     if not (1 <= ints.get("reps", 1) <= 20 and 1 <= ints.get("sets", 1) <= 5 and 10 <= num.get("value", 10) <= 15000 and 0 <= num.get("rec", 0) <= 900):
         raise pe.PlanError("Séance hors limites (20 répétitions et 5 séries au plus).")
-    return wk.customise(w, **num, **ints, rec_unit=prm.get("rec_unit") if prm.get("rec_unit") in ("s", "m") else None)
+    return wk.at_level(wk.customise(w, **num, **ints, rec_unit=prm.get("rec_unit") if prm.get("rec_unit") in ("s", "m") else None), level)
 
 
 def workout(prm: dict, c: dict) -> dict:
+    """A catalogue session with its settings. `vma_kmh`: a VMA the athlete typed in the catalogue screen for these paces
+    (the training VMA otherwise)."""
+    if prm.get("vma_kmh") not in (None, ""):
+        v = float(prm["vma_kmh"])
+        if not 6 <= v <= 26:
+            raise pe.PlanError("VMA entre 6 et 26 km/h.")
+        c = {**c, "vma": v / 3.6}
     return wk.build(custom_workout(prm), c["vma"], c["threshold"], c["goal_pace"], c["paces"]["easy"], walk=bool(prm.get("walk")), race=c["race"])
 
 
@@ -146,19 +156,37 @@ def _open_rows(db: DB, since: str) -> list[dict]:
     return [r for r in db.plan_days(max(since, date.today().isoformat())) if not pe.day_is_done(r) and r["date"] not in ran]
 
 
+HARD_NAME = re.compile(r"(VMA|Seuil|Tempo|Allure|Côtes|Fartlek|Test)\b")
+EASY_NAME = re.compile(r"(Footing|Récup|\d+ × \d+ min de course)")
+
+
 def arrange(sessions: list[dict], run_days: list[int], long_day: int, threshold: float, easy: tuple[int, int]) -> dict[int, list[dict]]:
     """Sessions of a week spread over other weekdays: long run on its day, hard sessions far apart, easy runs in between.
-    With fewer days the easiest sessions go; with more, easy runs are added."""
+    With fewer days the easiest sessions go; with more, the easy kilometres are shared by more footings (never under 4 km),
+    so the week keeps about the same volume."""
     size = lambda c: pe.course_km(c)  # noqa: E731
     long = max((c for c in sessions if c["courseName"].startswith("Sortie longue")), key=size, default=None)
-    hard = [c for c in sessions if c is not long and pe.is_quality_course(c, threshold)]
+    # the name says it first: a footing with strides is not a hard session, a tempo is
+    hard = [c for c in sessions if c is not long and (HARD_NAME.match(c["courseName"]) or not EASY_NAME.match(c["courseName"])
+                                                       and pe.is_quality_course(c, threshold))]
     soft = sorted((c for c in sessions if c is not long and c not in hard), key=size, reverse=True)
     room = len(run_days) - (1 if long else 0)
     hard = hard[:room]
     soft = soft[:room - len(hard)]
-    while len(hard) + len(soft) < room:
-        km = max(5.0, round(sum(map(size, soft)) / len(soft))) if soft else 6.0
-        soft.append(pe.build("footing", {"km": km, "easy": easy}))
+    extra = room - len(hard) - len(soft)
+    if extra > 0:
+        base = lambda c: re.match(r"Footing ([\d,]+) km( \+ accélérations)?$", c["courseName"])  # noqa: E731
+        foot = [c for c in soft if base(c)]
+        pool = sum(float(base(c).group(1).replace(",", ".")) for c in foot)
+        km = max(4.0, round(pool / (len(foot) + extra) * 2) / 2) if pool else 6.0
+        soft = [pe.build("footing_acc" if base(c).group(2) else "footing", {"km": km, "easy": easy}) if c in foot else c for c in soft]
+        soft += [pe.build("footing", {"km": km, "easy": easy}) for _ in range(extra)]
+        # the 4 km a footing needs at least come out of the long run when the easy kilometres don't suffice (15 % at most)
+        grown = (len(foot) + extra) * km - pool
+        m = long and re.match(r"Sortie longue ([\d,]+) km$", long["courseName"])
+        if grown > 0 and m:
+            was = float(m.group(1).replace(",", "."))
+            long = pe.build("longue", {"km": round(max(was * 0.85, was - grown) * 2) / 2, "easy": easy})
     last = long_day if long_day in run_days else run_days[-1]
     free = [d for d in run_days if d != last or not long]
     out = {last: [long]} if long else {}
@@ -169,50 +197,66 @@ def arrange(sessions: list[dict], run_days: list[int], long_day: int, threshold:
     return out
 
 
-def change_days(db: DB, s: Settings, run_days: list[int], long_day: int) -> list[dict]:
-    """The rest of the plan on other weekdays, from next week on; race week stays as it is."""
-    run_days = sorted({int(d) for d in run_days})
-    if not 2 <= len(run_days) <= 7 or not set(run_days) <= set(range(7)):
-        raise pe.PlanError("Choisis au moins 2 jours de course.")
+def change_days(db: DB, s: Settings, run_days: list[int], long_day: int, sessions: int | None = None, sessions_end: int | None = None,
+                any_days: bool = False) -> list[dict]:
+    """The rest of the plan on other weekdays, from next week on; race week stays as it is. `sessions` runs a week (all the
+    days given by default), growing to `sessions_end` over the weeks left; with `any_days`, the app chooses the days."""
+    allowed = list(range(7)) if any_days else sorted({int(d) for d in run_days})
+    if not set(allowed) <= set(range(7)) or not 0 <= long_day <= 6:
+        raise pe.PlanError("Jours inconnus.")
+    a = int(sessions or len(allowed))
+    b = int(sessions_end or a)
+    if not (2 <= a <= 7 and 2 <= b <= 7):
+        raise pe.PlanError("Entre 2 et 7 séances par semaine.")
+    if max(a, b) > len(allowed):
+        raise pe.PlanError(f"Choisis au moins {max(a, b)} jours de course." if not any_days or len(allowed) < 2 else "Jours inconnus.")
     today, waiting, c = date.today(), screens.pending(db), context(db, s)
     weeks: dict[date, list[dict]] = {}
     for r in _open_rows(db, (today + timedelta(days=7 - today.weekday())).isoformat()):
         d = date.fromisoformat(r["date"])
         weeks.setdefault(d - timedelta(days=d.weekday()), []).append(r)
+    full = [(m, rows) for m, rows in sorted(weeks.items()) if len(rows) == 7]
     out = []
-    for monday, rows in weeks.items():
+    for i, (monday, rows) in enumerate(full):
         cur = {r["date"]: [x for x in screens.effective(r, waiting) if x.get("sportType") != 4] for r in rows}
-        sessions = [x for cs in cur.values() for x in cs]
-        if len(rows) < 7 or not sessions or _is_race(sessions):
+        sessions_ = [x for cs in cur.values() for x in cs]
+        if not sessions_ or _is_race(sessions_):
             continue
+        n = round(a + (b - a) * min(1.0, i / max(1, (len(full) - 2) * 0.75)))
         now = {date.fromisoformat(d).weekday(): cs for d, cs in cur.items() if cs}
+        days = pb.pick_days(n, allowed, long_day, [] if any_days else list(now))
         long = [d for d, cs in now.items() if any(x["courseName"].startswith("Sortie longue") for x in cs)]
-        if sorted(now) == run_days and long in ([], [long_day]):
+        if sorted(now) == days and long in ([], [long_day]):
             continue  # already on these days
-        new = arrange(sessions, run_days, long_day, c["threshold"], c["paces"]["easy"])
+        new = arrange(sessions_, days, long_day, c["threshold"], c["paces"]["easy"])
         for r in rows:
             after = new.get(date.fromisoformat(r["date"]).weekday(), [])
             if after != cur[r["date"]]:
-                out.append(pe.make_change(r, after, "Jours de course changés"))
+                out.append(pe.make_change(r, after, "Séances de la semaine changées"))
     if not out:
-        raise pe.PlanError("Rien à changer : il n'y a plus de semaine complète avant la course, ou les séances sont déjà ces jours-là.")
+        raise pe.PlanError("Rien à changer : il n'y a plus de semaine complète avant la course, ou les séances sont déjà ainsi.")
     _validate(out)
     return out
 
 
 def usual_days(db: DB, s: Settings) -> dict:
-    """The weekdays the rest of the plan runs on, and the one of its long run; the profile when the plan does not say."""
+    """The weekdays the rest of the plan runs on, the one of its long run and the runs a week; the profile when the plan
+    does not say."""
     from coach import profile as pf
-    used, longs = Counter(), Counter()
+    used, longs, per = Counter(), Counter(), Counter()
     rows = _open_rows(db, date.today().isoformat())
     for r in rows:
         names = [c["courseName"] for c in pe.day_courses(r)]
-        used[date.fromisoformat(r["date"]).weekday()] += bool(names)
-        longs[date.fromisoformat(r["date"]).weekday()] += any(n.startswith("Sortie longue") for n in names)
+        d = date.fromisoformat(r["date"])
+        used[d.weekday()] += bool(names)
+        longs[d.weekday()] += any(n.startswith("Sortie longue") for n in names)
+        per[d - timedelta(days=d.weekday())] += bool(names)
     p = pf.load(db)
     days = sorted(d for d, n in used.items() if n and n >= len(rows) / 7 * 0.4)
     long = longs.most_common(1)
-    return {"run_days": days or list(p.run_days), "long_day": long[0][0] if long and long[0][1] else p.long_day}
+    counts = [n for _, n in sorted(per.items())][:-1] or [len(p.run_days)]  # race week aside
+    return {"run_days": days or list(p.run_days), "long_day": long[0][0] if long and long[0][1] else p.long_day, "any_days": p.any_days,
+            "sessions": max(2, min(7, counts[0])), "sessions_end": max(2, min(7, max(counts)))}
 
 
 RACE_TEXT = re.compile(r"objectif [\d:]+ soit \d+:\d\d/km")
@@ -351,7 +395,10 @@ async def push(db: DB, s: Settings, client=None) -> dict:
 
 
 def library(db: DB, s: Settings, vma_kmh: float | None = None, walk: bool = False) -> dict:
+    """The catalogue with this athlete's paces, each session's intensity in % of VMA, and where the VMA comes from. A
+    VMA typed here (a ramp test, a guess) only changes this screen: the plans keep the training VMA."""
     c = context(db, s)
+    info, trained = c["vma_info"], c["vma"]
     if vma_kmh:
         if not 6 <= vma_kmh <= 26:
             raise pe.PlanError("VMA entre 6 et 26 km/h.")
@@ -359,13 +406,18 @@ def library(db: DB, s: Settings, vma_kmh: float | None = None, walk: bool = Fals
     items = []
     for w in wk.CATALOG:
         sm = wk.summary(w, c["vma"], c["threshold"], c["goal_pace"], c["paces"]["easy"], walk)
+        pct = wk.vma_pct(w, c["vma"], c["threshold"], c["goal_pace"], c["paces"]["easy"])
         items.append({"key": w.key, "category": w.category, "name": wk.name_of(w, c["race"]), "objective": w.objective, "intensity": w.intensity,
-                      "editable": not w.ladder and w.category != "Reprise", "fast": sm["pace"][0], "slow": sm["pace"][1],
+                      "editable": not w.ladder and w.category != "Reprise", "fast": sm["pace"][0], "slow": sm["pace"][1], "pct": pct,
                       "per_rep": sm["per_rep"], "recovery": sm["rec"], "km": sm["total_m"] / 1000, "work_km": sm["work_m"] / 1000, "time_s": sm["total_s"],
+                      "work_s": sm["work_s"], "reps": w.reps * w.sets,
                       "params": {"reps": w.reps, "unit": w.unit, "value": w.value, "lo": w.lo, "hi": w.hi, "rec": w.rec, "rec_unit": w.rec_unit,
                                  "sets": w.sets, "set_rec_s": w.set_rec_s}})
     waiting, last = screens.pending(db), (date.today() + timedelta(days=60)).isoformat()
+    peak = info.get("peak")
     return {"categories": wk.CATEGORIES, "items": items, "vma_kmh": c["vma"] * 3.6, "goal_pace": c["goal_pace"], "race": c["race"],
+            "levels": wk.LEVELS, "training_kmh": trained * 3.6, "typed": bool(vma_kmh), "source": service.VMA_SOURCES.get(info.get("source"), ""),
+            "ramp_kmh": peak["vma"] * 3.6 if peak else None, "threshold_pct": 1000 / c["threshold"] / c["vma"] * 100,
             "days": [{"date": d["date"], "what": " + ".join(x["courseName"] for x in screens.effective(d, waiting) if x.get("sportType") != 4)}
                      for d in _open_rows(db, date.today().isoformat()) if d["date"] <= last]}
 
@@ -389,19 +441,20 @@ def draft_params(db: DB, s: Settings, prm: dict) -> pb.Params:
     level = service.estimate_over(db, s, dist, num("ascent_m", 0.0))["estimate"] if program in pb.RACES else None
     return pb.Params(name=name[:80], goal=goal[:60], program=program, race_date=end, weeks=int(num("weeks", 10)), distance_m=dist,
                      ascent_m=num("ascent_m", 0.0), run_days=sorted({int(x) for x in prm.get("run_days") or [1, 3, 6]}), quality=int(num("quality", 2)),
+                     sessions_start=int(num("sessions_start", 0)), sessions_end=int(num("sessions_end", 0)), any_days=bool(prm.get("any_days")),
                      start_km=start_km, peak_km=max(start_km, num("peak_km", start_km)) if program in ("maintien", "reprise") else num("peak_km", start_km * 1.4),
                      vma=vma, threshold_pace=c["threshold"], goal_time=num("goal_time") or level, long_day=int(num("long_day", 6)))
 
 
-def draft_view(db: DB, s: Settings, plan: dict) -> dict:
-    """A plan week by week, for the generator's preview and for a saved draft."""
+def draft_view(db: DB, s: Settings, plan: dict, vma: float | None = None) -> dict:
+    """A plan week by week, for the generator's preview and for a saved draft (`vma`: the one it is written for)."""
     a = service.athlete(db, s)
     start, weeks = date.fromisoformat(plan["start"]), []
     for i in range(plan["weeks"]):
         ws = start + timedelta(weeks=i)
         days = [(ws + timedelta(days=k)).isoformat() for k in range(7)]
         phase = next((p["name"] for p in plan["phases"] if p["start"] <= ws.isoformat() <= p["end"]), "")
-        cells = [{"date": d, "courses": screens._courses(plan["days"].get(d, []), a)} for d in days]
+        cells = [{"date": d, "courses": screens._courses(plan["days"].get(d, []), a, vma)} for d in days]
         weeks.append({"start": ws.isoformat(), "phase": phase, "days": cells, "km": sum(c["km"] for x in cells for c in x["courses"])})
     return {"start": plan["start"], "weeks": weeks, "phases": plan["phases"], "overview": plan["overview"], "templates": pe.TEMPLATES}
 
@@ -419,11 +472,22 @@ def generator_defaults(db: DB, s: Settings) -> dict:
     usual = max((km[2] + km[3]) / 2, last)  # back from a break, the last two weeks say more than the empty ones before
     g = c["goal"]
     start_km = max(8, round(usual)) if usual else 15
-    days = len(p.run_days)
+    runs = sorted(sum(1 for a in acts if (monday - timedelta(weeks=i + 1)).isoformat() <= a["date"] < (monday - timedelta(weeks=i)).isoformat())
+                  for i in range(4))
+    days = max(2, min(7, round((runs[1] + runs[2]) / 2))) if any(runs) else len(p.run_days)
     weeks = 10 if not g else max(4, min(30, (g.day - monday).days // 7 + 1))
     end = g.day if g else monday + timedelta(weeks=10, days=6)
+    race = bool(g and g.is_race)
+    end_n = min(7, days + (1 if weeks >= 8 and race else 0) + (1 if weeks >= 12 and race and (g.distance_m or 0) > 15000 else 0))
     return {"programs": pb.PROGRAMS, "weekdays": pb.WEEKDAYS, "program": g.kind if g else "foncier", "date": end.isoformat(), "weeks": min(weeks, 16),
             "distance_m": g.distance_m if g else p.ref_distance_m, "ascent_m": g.ascent_m if g else 0, "goal": g.label if g else "",
-            "goal_time": g.target_s if g else None, "run_days": p.run_days, "long_day": p.long_day,
-            "quality": 1 if days <= 3 else 2, "start_km": start_km, "peak_km": round(min(start_km * min(1.7, 1 + 0.045 * weeks), max(start_km * 1.2, 14 * days))), "vma_kmh": round(c["vma"] * 3.6, 1),
+            "goal_time": g.target_s if g else None, "run_days": p.run_days, "long_day": p.long_day, "any_days": p.any_days,
+            "sessions_start": days, "sessions_end": end_n, "usual_sessions": (runs[1] + runs[2]) / 2 if any(runs) else None,
+            "quality": 1 if days <= 3 else 2, "start_km": start_km, "peak_km": peak_km(start_km, min(weeks, 16), end_n), "vma_kmh": round(c["vma"] * 3.6, 1),
             "usual_km": usual}
+
+
+def peak_km(start_km: float, weeks: int, sessions: int) -> int:
+    """Volume at the peak: what the weeks allow (about +4.5 % a week, +70 % at most), and enough for the runs asked
+    (9 km a run on average) without going past it."""
+    return round(min(start_km * min(1.7, 1 + 0.045 * weeks), max(start_km * 1.2, 9 * sessions)))

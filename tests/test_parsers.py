@@ -192,3 +192,9 @@ def test_parse_sleep_full():
     assert (a["deep_pct"], a["rem_pct"], a["awake_min"]) == (17, 24, 13)
     assert a["bedtime"] == "2026-09-24 01:42" and a["naps"] == [{"start": "2026-09-24 17:25", "end": "2026-09-24 19:20"}]
     assert b["naps_min"] == 0 and b["naps"] == [] and b["main_min"] == 328
+
+
+def test_parse_rhr_daily_health_blocks():
+    t = ("Daily Health Data — Last 3 days\n\n--- 20261217 ---\nHeart Rate: Avg 63 bpm | Min 42 bpm | Max 169 bpm\nTest RHR: 54 bpm\n\n"
+         "--- 20261216 ---\nHeart Rate: Avg 64 bpm | Min 45 bpm | Max 154 bpm\n\n--- 20261215 ---\nTest RHR: 55 bpm")
+    assert p.parse_rhr(t) == [{"date": "2026-12-15", "rhr": 55.0}, {"date": "2026-12-17", "rhr": 54.0}]

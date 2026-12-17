@@ -115,8 +115,12 @@ def parse_sleep(t: str) -> list[dict]:
 
 
 def parse_rhr(t: str) -> list[dict]:
-    return sorted(({"date": d, "rhr": float(v)} for d, v in re.findall(r"(\d{4}-\d{2}-\d{2}):\s*(\d+)\s*bpm", t)),
-                  key=lambda x: x["date"])
+    """Resting heart rate per day: `--- 20261217 ---` blocks with `Test RHR: 54 bpm` (queryDailyHealthData), or the older
+    `2026-12-17: 54 bpm` lines."""
+    out = {f"{d[:4]}-{d[4:6]}-{d[6:]}": float(v)
+           for d, v in re.findall(r"---\s*(\d{8})\s*---[^\n]*(?:\n(?!---)[^\n]*)*?\nTest RHR:\s*(\d+)\s*bpm", t)}
+    out.update({d: float(v) for d, v in re.findall(r"(\d{4}-\d{2}-\d{2}):\s*(\d+)\s*bpm", t)})
+    return [{"date": d, "rhr": v} for d, v in sorted(out.items())]
 
 
 def parse_plan_library(t: str) -> dict | None:

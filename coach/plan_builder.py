@@ -47,8 +47,11 @@ class Params:
     program: str = "course"
     distance_m: float | None = None
     ascent_m: float = 0
-    run_days: list[int] = field(default_factory=lambda: [1, 2, 3, 5, 6])  # 0 = Monday
+    run_days: list[int] = field(default_factory=lambda: [1, 2, 3, 5, 6])  # 0 = Monday; the days the athlete can run
     quality: int = 2
+    sessions_start: int = 0  # runs a week at the start; 0: one per day of run_days
+    sessions_end: int = 0  # runs a week at the end of the build-up; 0: as many as at the start
+    any_days: bool = False  # the app chooses the days (run_days is then ignored)
     start_km: float = 30
     peak_km: float = 45
     vma: float = 13.5 / 3.6  # m/s
@@ -59,6 +62,16 @@ class Params:
     def __post_init__(self) -> None:
         if self.distance_m is None:
             self.distance_m = GOALS.get(self.goal, 10000)
+        if self.any_days:
+            self.run_days = list(range(7))
+        if not self.sessions_start:
+            self.sessions_start = len(set(self.run_days))
+        if not self.sessions_end:
+            self.sessions_end = self.sessions_start
+
+    @property
+    def most(self) -> int:
+        return max(self.sessions_start, self.sessions_end)
 
     @property
     def is_race(self) -> bool:
@@ -76,6 +89,10 @@ def check(p: Params) -> None:
         raise pe.PlanError("Un plan dure entre 4 et 30 semaines.")
     if len(set(p.run_days)) < 2 or not set(p.run_days) <= set(range(7)):
         raise pe.PlanError("Choisis au moins 2 jours de course.")
+    if not (2 <= p.sessions_start <= 7 and 2 <= p.sessions_end <= 7):
+        raise pe.PlanError("Entre 2 et 7 séances par semaine.")
+    if p.most > len(set(p.run_days)):
+        raise pe.PlanError(f"{p.most} séances par semaine demandent au moins {p.most} jours possibles.")
     if not 0 < p.start_km <= p.peak_km <= 250:
         raise pe.PlanError("Le volume au pic doit être au moins égal au volume de départ (250 km au plus).")
     if not 1.6 < p.vma < 7.5:
@@ -135,6 +152,45 @@ def _quality_week(phase: int, k: int, p: Params) -> list[str]:
                 family(p.distance_m), [at(["spe-5k", "seuil-20", "spe-continu"]), at(["tempo-25", "seuil-15"])])
 
 
+# Where the runs go when the days don't matter, for a long run on Sunday (6): a rest day after the long run, the hard days
+# apart, the easy runs between them. Another long-run day turns the whole week.
+SPREAD = {2: [3, 6], 3: [1, 3, 6], 4: [1, 2, 4, 6], 5: [1, 2, 3, 5, 6], 6: [1, 2, 3, 4, 5, 6], 7: list(range(7))}
+
+
+def pick_days(n: int, allowed: list[int], long_day: int, prefer: list[int] | tuple = ()) -> list[int]:
+    """`n` days among those the athlete can run, the long-run day included: as evenly spread as possible (fewest days in a
+    row), then the most of `prefer` (the days already used), then the closest to SPREAD."""
+    from itertools import combinations
+    allowed = sorted(set(allowed))
+    if n >= len(allowed):
+        return allowed
+    long = long_day if long_day in allowed else allowed[-1]
+    ideal = {(d + long - 6) % 7 for d in SPREAD[max(2, n)]}
+
+    def key(c: tuple[int, ...]):
+        gaps = [b - a for a, b in zip(c, c[1:])] + [c[0] + 7 - c[-1]]
+        return (min(gaps), -gaps.count(1), len(set(prefer) & set(c)), len(ideal & set(c)), -max(gaps))
+    return sorted(max((c for c in combinations(allowed, n) if long in c), key=key))
+
+
+def sessions_per_week(p: Params) -> list[int]:
+    """Runs of each week: from `sessions_start` to `sessions_end`, reached at three quarters of the training weeks; one
+    less in an easier week and in the taper, two less in race week, when the count has grown."""
+    a, b = p.sessions_start, p.sessions_end
+    n_train = p.weeks - 2 if p.is_race else p.weeks
+    reach = max(1, round((n_train - 1) * 0.75))
+    out = []
+    for i in range(p.weeks):
+        if i < n_train:
+            n = round(a + (b - a) * min(1.0, i / reach))
+            if (i + 1) % 4 == 0 and p.program not in ("reprise", "maintien"):
+                n = max(min(a, b), n - 1)
+        else:
+            n = max(min(a, b), b - 1) if i == n_train else max(min(a, b, 3), b - 2)
+        out.append(n)
+    return out
+
+
 def _quality_days(candidates: list[int], long_day: int, n: int) -> list[int]:
     """Hard days as far apart as possible: never two in a row, and not the day before the long run if avoidable."""
     from itertools import combinations
@@ -160,7 +216,7 @@ def hms(sec: float) -> str:
     return f"{h}:{m:02d}:{x:02d}" if h else f"{m}:{x:02d}"
 
 
-def _run_walk_week(p: Params, week: int, easy: tuple[int, int]) -> dict[int, dict]:
+def _run_walk_week(p: Params, week: int, easy: tuple[int, int], run_days: list[int]) -> dict[int, dict]:
     """Run-walk weeks, then 25 to 35 minutes without stopping over the last ones."""
     steps = [*RUN_WALK, 25, 30]
     step = steps[round(week * (len(steps) - 1) / (p.weeks - 1))]
@@ -169,12 +225,12 @@ def _run_walk_week(p: Params, week: int, easy: tuple[int, int]) -> dict[int, dic
     else:
         course = {"sportType": 1, "courseName": f"Footing {step} min", "courseDescription":
                   f"{step} min de course sans s'arrêter, à une allure où tu peux parler.", "sections": [pe.section("work", "time", step * 60, easy)]}
-    return {d: copy.deepcopy(course) for d in sorted(p.run_days)}
+    return {d: copy.deepcopy(course) for d in sorted(run_days)}
 
 
-def _week(p: Params, ptype: int, k: int, vol: float, easy: tuple[int, int], goal_pace: float) -> dict[int, dict]:
+def _week(p: Params, ptype: int, k: int, vol: float, easy: tuple[int, int], goal_pace: float, run_days: list[int]) -> dict[int, dict]:
     """Training week: quality sessions, long run, and easy running for what is left of the volume."""
-    run_days = sorted(p.run_days)
+    run_days = sorted(run_days)
     long_d = p.long_day if p.long_day in run_days else run_days[-1]
     fam = family(p.distance_m)
     race_name = p.goal if p.is_race else None
@@ -202,6 +258,11 @@ def _week(p: Params, ptype: int, k: int, vol: float, easy: tuple[int, int], goal
         quality_km = sum(pe.course_km(c) for c in out.values())
     cap = min(LONG_MAX[fam] if p.is_race else 24, LONG_MAX_S / (sum(easy) / 2))
     long_km = float(max(4, round(min(cap, vol * share))))
+    # many runs on a small volume: the long run gives some of its kilometres so that each easy run keeps a sensible length
+    n_easy = len(run_days) - len(out) - 1
+    floor = 4.5 if vol >= 25 else 3.0
+    if n_easy > 0 and vol - quality_km - long_km < n_easy * floor:
+        long_km = float(max(min(long_km, 8.0), round(long_km * 0.85), round(vol - quality_km - n_easy * floor)))
     if paced or ptype in (3, 4) and p.quality >= 3 and p.program in ("course", "vma"):
         pace = ((round(goal_pace) - 2, round(goal_pace) + 6) if p.is_race and p.distance_m > 15000
                 else (round(p.threshold_pace) - 3, round(p.threshold_pace) + 7))
@@ -213,6 +274,11 @@ def _week(p: Params, ptype: int, k: int, vol: float, easy: tuple[int, int], goal
             out[long_d]["courseDescription"] += f" Sur un parcours vallonné, vers {climb:.0f} m de D+ : marche dans les raidillons."
     easy_days = [d for d in run_days if d not in out]
     left = max(0.0, vol - quality_km - long_km)
+    least = 3.5 if vol >= 25 else 2.5  # before the floor below: a footing is never under 4 km (3 km on a small volume)
+    # too many runs for the volume: rather fewer runs than footings of 2 km. The day that goes is the one next to a hard day.
+    while len(easy_days) > 1 and left / len(easy_days) < least:
+        near = lambda d: sum(((d - x) % 7 in (1, 6)) for x in out)  # noqa: E731
+        easy_days.remove(max(easy_days, key=lambda d: (near(d), -d)))
     for i, d in enumerate(easy_days):
         fast = d == long_d - 1 or i == len(easy_days) - 1  # the accelerations add a good kilometre
         km = max((4.0 if fast else 5.0) if vol >= 25 else 3.0, round((left / len(easy_days) - 1.4 * fast) * 2) / 2)
@@ -220,11 +286,11 @@ def _week(p: Params, ptype: int, k: int, vol: float, easy: tuple[int, int], goal
     return out
 
 
-def _race_week(p: Params, vol: float, easy: tuple[int, int], goal_pace: float) -> dict[int, dict]:
+def _race_week(p: Params, vol: float, easy: tuple[int, int], goal_pace: float, run_days: list[int]) -> dict[int, dict]:
     """Two or three short runs, a reminder of race pace, then the race."""
     race_wd = p.race_date.weekday()
-    out = {d: pe.build("footing", {"km": max(3.0, round(vol / max(3, len(p.run_days)) * 2) / 2), "easy": easy})
-           for d in sorted(p.run_days) if d < race_wd - 1}
+    out = {d: pe.build("footing", {"km": max(3.0, round(vol / max(3, len(run_days)) * 2) / 2), "easy": easy})
+           for d in sorted(run_days) if d < race_wd - 1}
     if race_wd >= 3:
         sharpen = wk.customise(wk.by_key("spe-1k"), reps=3, rec=120)
         if p.program == "trail" or p.distance_m > 15000:
@@ -232,6 +298,10 @@ def _race_week(p: Params, vol: float, easy: tuple[int, int], goal_pace: float) -
         out[min(1, race_wd - 3)] = wk.build(sharpen, p.vma, p.threshold_pace, goal_pace, easy, race=p.goal)
     if race_wd >= 1:
         out[race_wd - 1] = pe.build("footing_acc", {"km": 4 if vol > 25 else 3, "easy": easy, "strides": 4})
+    # race week is lighter, not busier: with the race, no more runs than asked; the footings furthest from it go
+    plain = sorted(d for d, c in out.items() if c["courseName"].startswith("Footing") and "accélérations" not in c["courseName"])
+    while plain and len(out) + 1 > max(3, len(run_days)):
+        out.pop(plain.pop(0))
     advice = ("Cours à l'effort, pas à l'allure : marche dans les montées raides, mange et bois dès la première heure."
               if p.program == "trail" else "Départ prudent, accélère après la mi-course.")
     climb = f", {p.ascent_m:.0f} m de D+" if p.ascent_m else ""
@@ -249,7 +319,7 @@ def build(p: Params) -> dict:
     start = p.race_date - timedelta(days=p.race_date.weekday()) - timedelta(weeks=p.weeks - 1)
     goal_pace = p.race_time / (p.distance_m / 1000)
     easy = easy_pace(p.vma)
-    vols = volumes(p)
+    vols, counts = volumes(p), sessions_per_week(p)
     ph, days = [], {}
     w0 = 0
     for ptype, n in phases(p.weeks, p.program):
@@ -257,12 +327,13 @@ def build(p: Params) -> dict:
                    "end": (start + timedelta(weeks=w0 + n, days=-1)).isoformat(), "weeks": n})
         for k in range(n):
             wi = w0 + k
+            run_days = pick_days(counts[wi], p.run_days, p.long_day)
             if p.program == "reprise":
-                week = _run_walk_week(p, wi, easy)
+                week = _run_walk_week(p, wi, easy, run_days)
             elif ptype == 5:
-                week = _race_week(p, vols[wi], easy, goal_pace)
+                week = _race_week(p, vols[wi], easy, goal_pace, run_days)
             else:
-                week = _week(p, ptype, k, vols[wi], easy, goal_pace)
+                week = _week(p, ptype, k, vols[wi], easy, goal_pace, run_days)
             for d, c in week.items():
                 days[(start + timedelta(weeks=wi, days=d)).isoformat()] = [c]
         w0 += n
@@ -270,22 +341,29 @@ def build(p: Params) -> dict:
     real = [round(sum(pe.course_km(c) for d, cs in days.items() for c in cs
                       if 0 <= (date.fromisoformat(d) - start).days - 7 * i < 7 and not c["courseName"].startswith("COURSE")))
             for i in range(p.weeks)]
+    asked = sessions_per_week(p)
+    fewer = sum(1 for i in range(p.weeks) if sum(1 for d, cs in days.items() if 0 <= (date.fromisoformat(d) - start).days - 7 * i < 7) < asked[i])
     if p.is_race:
         climb = f" ({p.ascent_m:.0f} m de D+)" if p.ascent_m else ""
         overview = (f"{p.weeks} semaines vers {p.goal}{climb}, le {p.race_date.strftime('%d/%m/%Y')}, objectif {hms(p.race_time)}. ")
     else:
         overview = f"{PROGRAMS[p.program]} : {p.weeks} semaines jusqu'au {p.race_date.strftime('%d/%m/%Y')}. "
+    a, b = p.sessions_start, p.sessions_end
+    runs = f"{a} sorties par semaine" if a == b else f"de {a} à {b} sorties par semaine"
     if p.program == "reprise":
-        overview += (f"{len(p.run_days)} séances par semaine, de 1 min de course pour 2 min de marche à 30 min sans s'arrêter. "
+        overview += (f"{runs.capitalize()}, de 1 min de course pour 2 min de marche à 30 min sans s'arrêter. "
                      "Recommence la même semaine si elle a été difficile, et arrête-toi en cas de douleur.")
     else:
         load = f"de {real[0]} à {max(real)} km" if p.program != "maintien" else f"environ {p.start_km:.0f} km"
-        q = min(p.quality, len(p.run_days))
+        q = min(p.quality, p.most)
         quality = f"dont {['', 'une', 'une ou deux', 'une à trois'][q]} de qualité" if q else "surtout en endurance"
-        overview += (f"{len(p.run_days)} sorties par semaine, {quality}, {load} par semaine, "
+        overview += (f"{runs.capitalize()}, {quality}, {load} par semaine, "
                      "semaine plus légère toutes les 4 semaines" + (", affûtage sur les 2 dernières." if p.is_race else "."))
+    if fewer and p.program != "reprise":
+        overview += (f" {fewer} semaine{'s ont' if fewer > 1 else ' a'} une sortie de moins que demandé : à ce volume, une de plus ferait des "
+                     "footings de moins de 4 km. Monte le volume au plus fort pour les garder toutes.")
     return {"start": start.isoformat(), "weeks": p.weeks, "phases": ph, "days": days, "overview": overview,
-            "volumes": real}
+            "volumes": real, "sessions": [sum(1 for d in days if 0 <= (date.fromisoformat(d) - start).days - 7 * i < 7) for i in range(p.weeks)]}
 
 
 # ---- drafts stored locally --------------------------------------------------------------------------------

@@ -37,3 +37,5 @@ fun JSONArray?.objects(): List<JSONObject> =
 /** `{"course": "Course", …}` in its own order. */
 fun JSONObject.pairs(key: String): List<Pair<String, String>> =
     objOrNull(key)?.let { o -> o.keys().asSequence().map { it to o.optString(it) }.toList() } ?: emptyList()
+
+fun JSONObject.ints(key: String): List<Int> = optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optInt(it) } }.orEmpty()

@@ -7,10 +7,10 @@ sont dans `CLAUDE.local.md`, non versionné : lis-le s'il existe.
 
 Le connecteur MCP COROS (`mcp__COROS__*`) donne accès à :
 - Lecture : activités (`querySportRecords`, `getActivityDetail`, `queryActivityLapData`),
-  charge d'entraînement (`queryTrainingLoadAssessment`), récupération (`queryRecoveryStatus`),
-  fitness/VO2max/prédictions de course (`queryFitnessAssessmentOverview`), sommeil/HRV/stress
-  (`querySleepOverview`, `querySleepHrv`, `queryHealthCheckTimeSeries`, `queryStressLevel`),
-  fréquence cardiaque (`queryAvgHeartRate`, `queryRestingHeartRate`), plan/planning
+  charge d'entraînement (`queryEvoLab` section `trainingLoad`), récupération (section `recovery`),
+  fitness/VO2max/prédictions de course (`queryEvoLab`, section `overview`), sommeil/HRV/stress
+  (`querySleepOverview`, `querySleepHrv`, `queryHealthCheckTimeSeries`, `queryStressTimeSeries`),
+  fréquence cardiaque (`queryDailyHealthData`, `metrics=heartRate`), plan/planning
   (`queryTrainingPlanLibrary`, `queryTrainingSchedule`, `queryTrainingPlanDetails`).
 - Écriture : `createTrainingPlan` (une seule fois par plan — ne jamais recréer un plan existant),
   `updateTrainingPlan` (modifier un plan en cours), `createScheduledWorkout` /
@@ -21,7 +21,7 @@ L'identifiant du plan (Plan ID) ne doit jamais être montré à l'utilisateur (c
 ## Principes de coaching à respecter
 
 - **Toujours partir des vraies données** (pas d'estimation à l'aveugle) : interroger
-  `queryTrainingLoadAssessment`, `queryRecoveryStatus` et `querySportRecords` avant de juger
+  `queryEvoLab` (charge, récupération) et `querySportRecords` avant de juger
   si une semaine s'est bien passée.
 - **Être honnête sur la faisabilité des objectifs.** Ne pas enjoliver une prédiction de course ;
   donner un objectif réaliste à côté d'un objectif ambitieux quand l'écart est important.
@@ -42,11 +42,10 @@ expose les analyses calculées à partir des fichiers FIT : `profil`, `resume`, 
 `synchroniser`. Pour un bilan de semaine, commence par `bilan_semaine` et `alertes`.
 
 Le type de chaque séance vient de ce qui a été couru (tours de la montre sinon flux GPS), pas du plan ;
-la note sur 10 n'existe que pour une séance prévue (respect du plan). VMA d'entraînement : un test de terrain
-(6 min, effort chronométré) prime, sinon les vitesses réellement tenues (deux meilleures séances de 16 semaines, sans filtre de FC), sinon
-la relation FC-vitesse. Un objectif n'a qu'un temps visé, facultatif : c'est l'app qui dit ce qui est réaliste. Une VMA de
-test progressif (VAMEVAL) n'est jamais utilisée pour les allures : elle surestime souvent ce qui se tient en
-fractionné.
+la note sur 10 n'existe que pour une séance prévue (respect du plan), et seulement si ce qui a été couru ressemble à la séance du jour
+(même famille, distance entre 0,6 et 1,6 fois la prévue : `verdict.resembles`) et si le plan compte (`coach/plans.py` : réglable plan par
+plan, coupé pour un plan abandonné, et de lui-même pour un plan terminé suivi à moins de 40 %). VMA d'entraînement : la valeur saisie à la main (sans expiration) prime, puis un test de terrain récent (6 min ou effort chronométré, 10 semaines),
+sinon la VMA de COROS (VO2max / 3,5), et seulement sans COROS les vitesses tenues en séance, la relation FC-vitesse, l'allure seuil. Les répétitions ne fixent pas la VMA : rarement à fond, elles ne donnent qu'un plancher. Un objectif n'a qu'un temps visé, facultatif : c'est l'app qui dit ce qui est réaliste.
 
 Pour juger une séance :
 1. Lis `analyse_seance` (métriques, répétitions contre la cible, constats automatiques, note sur 10).

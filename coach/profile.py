@@ -33,6 +33,7 @@ class Profile:
     easy_target: float = 0.8  # share of the time meant to be easy (Z1-Z2)
     run_days: list[int] = field(default_factory=lambda: [1, 3, 6])  # 0 = Monday
     long_day: int = 6
+    any_days: bool = True  # the app chooses the days of the runs; run_days only when False
     ref_distance_m: float = 10000  # distance shown when no race is planned
     home_lat: float | None = None
     home_lon: float | None = None
@@ -88,6 +89,8 @@ def _clean(key: str, v):
         if not days or days[0] < 0 or days[-1] > 6:
             raise ProfileError("Jours de course : au moins un jour.")
         return days
+    if key == "any_days":
+        return bool(v)
     if key == "coros_region":
         if v not in (None, "", *REGIONS):
             raise ProfileError("Région COROS inconnue.")

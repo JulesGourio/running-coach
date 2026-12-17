@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from coach import alerts as al
+from coach import free, plans
 from coach import athletes, plan_edit, report, service
 from coach import goals as gl
 from coach import history as hist
@@ -80,13 +81,30 @@ def _steps(course: dict, thr: float) -> list[dict]:
     return out
 
 
-def _courses(cs: list[dict], a) -> list[dict]:
+def vma_now(db: DB, s: Settings) -> float | None:
+    """Training VMA (m/s), the one every pace is written from."""
+    return service.progress(db, s)["vma"].get("retenue")
+
+
+def intensity(course: dict, vma: float | None) -> tuple[float, float] | None:
+    """The hardest work of a session in % of VMA (low, high): strides aside, which are short and run by feel."""
+    if not vma:
+        return None
+    work = [st for st in flatten_course(course) if st.kind == "work" and st.pace_lo and st.pace_hi
+            and not (st.target_type == 1 and (st.target_value or 0) < 200)]
+    if not work:
+        return None
+    st = min(work, key=lambda x: x.pace_lo + x.pace_hi)
+    return round(1000 / st.pace_hi / vma * 100), round(1000 / st.pace_lo / vma * 100)
+
+
+def _courses(cs: list[dict], a, vma: float | None = None) -> list[dict]:
     out = []
     for c in cs:
         if c.get("sportType") == 4:
             continue
         steps = _steps(c, a.threshold_pace)
-        out.append({"name": c["courseName"], "text": course_text(c), "description": c.get("courseDescription"),
+        out.append({"name": c["courseName"], "text": course_text(c), "description": c.get("courseDescription"), "vma_pct": intensity(c, vma),
                     "km": plan_edit.course_km(c), "kind": _course_label(c, a), "steps": steps, "minutes": round(sum(x["s"] for x in steps) / 60),
                     "lines": [section_text(x) for x in c.get("sections") or []], "race": c["courseName"].startswith("COURSE")})
     return out
@@ -98,13 +116,20 @@ def _done(row: dict) -> dict:
     return {k: row.get(k) for k in keys} | {"finding": (row.get("findings") or [None])[0], "run": row.get("sport_type") in RUN}
 
 
-def week(db: DB, s: Settings, monday: date, waiting: dict | None = None) -> dict:
+def free_rows(xs: list[dict], a, vma: float | None) -> list[dict]:
+    """Sessions put on the calendar outside the plan."""
+    return [{**_courses([x["course"]], a, vma)[0], "id": x["id"], "date": x["date"], "sent": x.get("sent") or []} for x in xs]
+
+
+def week(db: DB, s: Settings, monday: date, waiting: dict | None = None, vma: float | None = None) -> dict:
     """Seven days, planned and done side by side (every sport; only runs count in the kilometres)."""
     a = service.athlete(db, s)
     today = date.today().isoformat()
     waiting = pending(db) if waiting is None else waiting
     end = monday + timedelta(days=6)
     plan_days = {d["date"]: d for d in db.plan_days(monday.isoformat(), end.isoformat())}
+    extra = free.on(db, monday.isoformat(), end.isoformat())
+    counts = plans.Days(db)
     by_day: dict[str, list] = {}
     for x in service.sessions_between(db, monday.isoformat(), end.isoformat(), sports="all"):
         by_day.setdefault(x["date"], []).append(_done(x))
@@ -115,11 +140,12 @@ def week(db: DB, s: Settings, monday: date, waiting: dict | None = None) -> dict
         cs = effective(row, waiting) if row else []
         runs = [x for x in by_day.get(d, []) if x["run"]]
         done = bool(runs) or (row is not None and plan_edit.day_is_done(row))
-        days.append({"date": d, "in_plan": row is not None, "planned": _courses(cs, a), "done": by_day.get(d, []),
+        days.append({"date": d, "in_plan": row is not None, "planned": _courses(cs, a, vma), "done": by_day.get(d, []), "free": free_rows(extra.get(d, []), a, vma),
                      "planned_km": sum(plan_edit.course_km(c) for c in cs), "done_km": sum(x["distance_km"] or 0 for x in runs),
                      "quality": any(plan_edit.is_quality_course(c, a.threshold_pace) for c in cs),
                      "status": "faite" if cs and done else "libre" if done else "repos" if not cs else
-                               "manquée" if d < today else "à venir",
+                               "non suivi" if not counts(d) else "manquée" if d < today else "à venir",
+                     "counted": counts(d),
                      "pending": d in waiting, "editable": row is not None and d >= today and not done})
     return {"start": monday.isoformat(), "end": end.isoformat(), "days": days,
             "planned_km": sum(d["planned_km"] for d in days), "done_km": sum(d["done_km"] for d in days),
@@ -190,8 +216,12 @@ def today(db: DB, s: Settings) -> dict:
     r = service.readiness_today(db, s)
     plan_today = next(iter(db.plan_days(d.isoformat(), d.isoformat())), None)
     cs = effective(plan_today, pending(db)) if plan_today else []
-    nxt = next(({"date": x["date"], "courses": _courses(plan_edit.day_courses(x), a)}
+    v = pr["vma"].get("retenue")
+    nxt = next(({"date": x["date"], "courses": _courses(plan_edit.day_courses(x), a, v)}
                 for x in db.plan_days((d + timedelta(days=1)).isoformat()) if plan_edit.day_courses(x)), None)
+    later = [x for x in free.upcoming(db, 60) if x["date"] > d.isoformat()]
+    if later and (not nxt or later[0]["date"] < nxt["date"]):
+        nxt = {"date": later[0]["date"], "courses": free_rows([y for y in later if y["date"] == later[0]["date"]], a, v), "free": True}
     rep = report.ensure_last_week(db, s) if db.activities(sports="all") else None
     last = service.sessions(db, 45, sports="all")[:6]
     main = gl.current(db, s)
@@ -200,9 +230,10 @@ def today(db: DB, s: Settings) -> dict:
                              "progress": gl.progress(db, g, pr["vma"].get("retenue"))}
                             for g in gl.all_goals(db, s) if not g.archived and (main is None or g.id != main.id) and (not g.is_race or g.day >= d)],
             "readiness": {k: r.get(k) for k in ("score", "level", "reasons", "advice", "date")},
-            "today": {"in_plan": plan_today is not None, "courses": _courses(cs, a),
+            "today": {"in_plan": plan_today is not None, "courses": _courses(cs, a, v),
+                      "free": free_rows(free.on(db, d.isoformat(), d.isoformat()).get(d.isoformat(), []), a, v),
                       "done": [_done(x) for x in service.sessions_between(db, d.isoformat(), d.isoformat(), sports="all")]},
-            "next": nxt, "week": week(db, s, _monday(d)), "load": load_now(db, s), "alerts": al.alerts(db, s),
+            "next": nxt, "week": week(db, s, _monday(d), vma=v), "load": load_now(db, s), "alerts": al.alerts(db, s),
             "report": {k: rep[k] for k in ("week", "end", "summary", "proposals")} if rep else None,
             "vma": pr["vma"].get("retenue"), "estimate": pr["estimate"], "distance_m": pr["distance_m"],
             "recent": [_thumb(x, db) for x in last]}
@@ -474,14 +505,16 @@ def draft_row(x: dict) -> dict:
 
 def plan(db: DB, s: Settings, monday: date | None = None) -> dict:
     meta, waiting, d = service.plan_meta(db), pending(db), date.today()
-    cur = _monday(d)
+    cur, vma = _monday(d), vma_now(db, s)
     out = {"plan": None, "today": d.isoformat(), "drafts": [draft_row(x) for x in pb.drafts(db)], "coros": coros.connected(s),
            "pending": [{"date": k, "before": plan_edit.describe(v["before"]), "after": plan_edit.describe(v["after"]), "reason": v["reason"]}
                        for k, v in sorted(waiting.items())]}
     first = cur - timedelta(weeks=8)
     last = cur + timedelta(weeks=2)
     if meta:
+        mine = next((x for x in plans.view(db) if x["current"]), None)
         out["plan"] = {"name": meta["name"], "start": meta["start"], "end": meta["end"], "local": plan_edit.is_local(meta),
+                       "ref": mine and mine["ref"], "counted": bool(mine and mine["counted"]), "abandoned": mine and mine["abandoned"],
                        "over": meta["end"] < d.isoformat(),
                        "phases": [{k: p.get(k) for k in ("name", "start", "end", "weeks")} for p in meta["phases"]]}
         first = min(first, _monday(date.fromisoformat(meta["start"])) - timedelta(weeks=2))
@@ -507,15 +540,17 @@ def plan(db: DB, s: Settings, monday: date | None = None) -> dict:
         # the whole plan, week by week: one look says what was done and what comes
         k, out["calendar"] = _monday(date.fromisoformat(meta["start"])), []
         while k <= last:
-            w = week(db, s, k, waiting)
+            w = week(db, s, k, waiting, vma)
             w |= {"no": len(out["calendar"]) + 1, "current": k == cur, "past": k < cur,
                   "phase": next((p["name"] for p in meta["phases"] if p.get("start") and p["start"] <= k.isoformat() <= (p.get("end") or "9999")), None)}
             out["calendar"].append(w)
             k += timedelta(weeks=1)
-        due = [x for w in out["calendar"] for x in w["days"] if x["planned"] and (x["date"] < d.isoformat() or x["status"] == "faite")]
+        due = [x for w in out["calendar"] for x in w["days"] if x["planned"] and x["counted"] and (x["date"] < d.isoformat() or x["status"] == "faite")]
         out["follow"] = {"due": len(due), "done": sum(x["status"] == "faite" for x in due), "km": sum(w["done_km"] for w in out["calendar"]),
                          "km_due": sum(x["planned_km"] for x in due), "sessions": sum(w["n_planned"] for w in out["calendar"])}
-    out["week"] = week(db, s, min(max(monday or cur, first), last), waiting)
+    out["week"] = week(db, s, min(max(monday or cur, first), last), waiting, vma)
+    out["free"] = free_rows(free.upcoming(db, 120), service.athlete(db, s), vma)
+    out["plans"] = plans.view(db)
     out["history"] = [{"at": h["created_at"], "date": h["date"], "before": plan_edit.describe(h["before"]), "after": plan_edit.describe(h["after"]),
                        "reason": h["reason"], "status": h["status"]} for h in db.plan_changes(30)]
     return out
@@ -549,5 +584,5 @@ def settings(db: DB, s: Settings) -> dict:
             "sources": service.sources(db, s), "zone_methods": pf.ZONE_METHODS,
             "zones": [{"name": n, "hr_lo": lo, "hr_hi": hi, "fast": pf_, "slow": ps} for (n, lo, hi), (_, pf_, ps) in zip(a.hr_zone_bounds(), pace_b)],
             "coros": {"connected": coros.connected(s), "region": s.coros_region},
-            "tests": service.vma_tests(db), "test_kinds": prog.TEST_KINDS,
+            "tests": service.vma_tests(db),
             "counts": {"activities": len(db.activities(sports="all")), "detailed": len(db.analyses()), "nights": len(db.sleep())}}

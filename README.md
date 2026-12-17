@@ -31,6 +31,8 @@ COACH_DATA_DIR=data-demo uv run python scripts/demo_data.py
 COACH_DATA_DIR=data-demo uv run coach app
 ```
 
+Sur Android, la même app tourne entière sur le téléphone : voir [android/README.md](android/README.md).
+
 ## Les écrans
 
 | Écran | Ce qu'on y trouve |

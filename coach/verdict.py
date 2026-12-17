@@ -188,22 +188,54 @@ def _other_session(reps: dict) -> bool:
     return bool(reps["n_planned"]) and not reps["n_on_target"] and (not late or abs(_median(late)) > OTHER_S)
 
 
+EASY_CATS = ("Footing", "Footing + accélérations", "Récupération", "Sortie longue")
+
+
+def resembles(course: dict, kind: str, metrics: dict, done_type: dict) -> str | None:
+    """Why the run is not the planned session (None: it is). Only a run that looks like the session it is compared to gets
+    a mark: same family (easy or with fast work), a distance close to the planned one. The date alone says nothing."""
+    if kind == "course":
+        return None
+    easy_plan = kind in ("footing", "longue")
+    easy_done = done_type["category"] in EASY_CATS
+    if easy_plan and not easy_done:
+        return f"séance rapide ({done_type['category'].lower()}) un jour de {'sortie longue' if kind == 'longue' else 'footing'}"
+    if not easy_plan and easy_done:
+        return "pas de partie rapide"
+    pd_m, done = planned_distance(course), metrics.get("distance_m") or 0
+    if pd_m and done and not 0.6 <= done / pd_m <= (1.6 if easy_plan else 1.5):
+        return "distance trop différente"
+    return None
+
+
 TYPE_FR = {"footing": "Footing", "longue": "Sortie longue", "longue_specifique": "Sortie longue avec allure spécifique",
            "seuil": "Seuil", "vma": "VMA / VO2max", "specifique": "Allure spécifique", "course": "Course",
            "qualite_libre": "Séance intense (hors plan)"}
 
 
-def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=None, sport_type: int | None = None) -> dict:
+def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=None, sport_type: int | None = None,
+          not_followed: str = "") -> dict:
+    """`not_followed`: why the plan of that day does not count (abandoned, switched off): the run is judged alone."""
     kind = classify(course, metrics, a)
     done_type = describe_done(metrics, a, sport_type)
     findings: list[str] = []
     flags: list[str] = []
     score: float | None = 10.0
+    why = resembles(course, kind, metrics, done_type) if course else None
+    match = bool(course) and why is None  # kept even when the plan does not count: says how well a plan was followed
+    if course and not_followed:
+        flags.append("plan_non_suivi")
+        course, kind = None, classify(None, metrics, a)
+    if course and why:
+        flags.append("autre_seance")
+        findings.append(f"Pas la séance prévue ce jour-là ({why}) : pas de note, l'analyse porte sur ce que tu as couru.")
+        course, kind = None, classify(None, metrics, a)
     quality = kind in ("seuil", "vma", "specifique", "longue_specifique", "course") and course and df is not None
     reps = evaluate_steps(course, df, laps or [], a.threshold_pace) if quality else None
     if reps and kind != "course" and _other_session(reps):
         flags.append("autre_seance")
-        findings.append(f"Autre séance que celle prévue ({course.get('courseName')}) : pas de note, l'analyse porte sur ce que tu as couru.")
+        match = False
+        findings.append("Pas la séance prévue ce jour-là (aucune répétition proche de la cible) : pas de note, l'analyse porte sur ce que tu as couru.")
         course, reps, quality, kind = None, None, False, classify(None, metrics, a)
     libre_segments: list[dict] = []
     z = metrics.get("zones_hr") or {}
@@ -307,11 +339,11 @@ def judge(metrics: dict, a: Athlete, course: dict | None = None, df=None, laps=N
                         "vérifie le capteur ou corrige ta FC max dans les réglages.")
 
     if not course:
-        if "autre_seance" not in flags:
+        if "autre_seance" not in flags and "plan_non_suivi" not in flags:
             flags.append("hors_plan")
         score = None  # a mark only means "how well the plan was followed": nothing to compare without a plan
     elif score is not None:
         score = round(max(0.0, min(10.0, score)), 1)
     return {"type": kind, "type_fr": done_type["category"], "structure": done_type["structure"],
             "headline": done_type["label"], "score": score, "findings": findings, "flags": flags,
-            "planned": planned, "reps": reps, "segments": libre_segments}
+            "planned": planned, "reps": reps, "segments": libre_segments, "match": match}

@@ -30,14 +30,16 @@ android {
     // ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD (GitHub secrets in CI) to sign every build with your own key, so a new
     // APK updates the app instead of requiring an uninstall that would erase its data. Without them, Android's
     // standard debug key is used. See android/README.md.
-    val keystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+    // a secret that is not set reaches the build as an empty string in CI: empty counts as missing
+    fun env(k: String) = System.getenv(k)?.takeIf { it.isNotBlank() }
+    val keystorePath = env("ANDROID_KEYSTORE_FILE")
     signingConfigs {
         if (keystorePath != null) {
             create("coach") {
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "coach"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                storePassword = env("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = env("ANDROID_KEY_ALIAS") ?: "coach"
+                keyPassword = env("ANDROID_KEY_PASSWORD") ?: env("ANDROID_KEYSTORE_PASSWORD")
             }
         }
     }
@@ -65,6 +67,11 @@ android {
         // Captures d'écran (src/test) : variables COACH_ECRANS (JSON de `scripts/ecrans_json.py`) et
         // COACH_CAPTURES (dossier des PNG), voir android/README.md.
         unitTests.isReturnDefaultValues = true
+        unitTests.all { test ->
+            // the Android jars Robolectric downloads: another Maven repository when Central refuses (ROBOLECTRIC_REPO)
+            System.getenv("ROBOLECTRIC_REPO")?.let { test.systemProperty("robolectric.dependency.repo.url", it) }
+            listOf("COACH_ECRANS", "COACH_CAPTURES").forEach { k -> System.getenv(k)?.let { test.environment(k, it) } }
+        }
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
