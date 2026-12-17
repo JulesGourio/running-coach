@@ -41,20 +41,17 @@ def week_report(db: DB, s: Settings, week: str | None = None) -> dict:
     return {**rep, "weeks": sorted(report.reports(db), reverse=True)}
 
 
-def add_vma_test(db: DB, kind: str, day: str, distance_m: float | None = None, time_s: float | None = None, kmh: float | None = None) -> dict:
-    if kind not in prog.TEST_KINDS:
-        raise ValueError("Type de test inconnu.")
+def add_vma_test(db: DB, day: str, kmh: float | None = None, **_: object) -> dict:
+    """The athlete types in a VMA: it replaces COROS's for paces and plans until it is removed."""
     if date.fromisoformat(day) > date.today():
-        raise ValueError("La date du test est à venir.")
-    if (kind == "6min" and not distance_m) or (kind == "effort" and not (distance_m and time_s)) or (kind == "manuel" and not kmh):
-        raise ValueError("Complète le résultat du test.")
-    v = prog.vma_from_test(kind, distance_m=distance_m, time_s=time_s, kmh=kmh)
-    if not 6 <= v * 3.6 <= 27:
-        raise ValueError(f"Résultat improbable ({v * 3.6:.1f} km/h) : vérifie la distance et le temps.".replace(".", ",", 1))
-    detail = {"6min": f"test 6 min, {distance_m or 0:.0f} m", "effort": f"{distance_m or 0:.0f} m en {pb.hms(time_s or 0)}",
-              "manuel": f"VMA saisie {kmh or 0:.1f} km/h".replace(".", ",")}[kind]
-    service.add_vma_test(db, day, kind, v, detail)
-    return {"vma_kmh": v * 3.6}
+        raise ValueError("La date est à venir.")
+    if not kmh:
+        raise ValueError("Écris ta VMA en km/h.")
+    v = prog.vma_from_typed(kmh)
+    if not 6 <= kmh <= 27:
+        raise ValueError(f"Valeur improbable ({kmh:.1f} km/h).".replace(".", ",", 1))
+    service.add_vma_test(db, day, "manuel", v, f"VMA saisie {kmh:.1f} km/h".replace(".", ","))
+    return {"vma_kmh": kmh}
 
 
 # ---- plan ---------------------------------------------------------------------------------------------------

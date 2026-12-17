@@ -197,11 +197,8 @@ def test_vma_from_heart_rate_speed_line():
     assert prog.vma_from_hr_fits([(date(2026, 9, 24), {**fit, "r2": 0.5})], 200, date(2026, 9, 25)) is None
 
 
-def test_vma_from_field_tests():
-    assert prog.vma_from_test("6min", distance_m=1700) * 3.6 == pytest.approx(17.0)
-    assert 17.4 < prog.vma_from_test("effort", distance_m=3000, time_s=630) * 3.6 < 17.8
-    assert prog.vma_from_test("effort", distance_m=1500, time_s=320) * 3.6 == pytest.approx(16.875)
-    assert prog.vma_from_test("manuel", kmh=17) == pytest.approx(17 / 3.6)
+def test_vma_typed_in():
+    assert prog.vma_from_typed(17) == pytest.approx(17 / 3.6)
 
 
 def test_records_ignore_gps_jumps_non_running_and_downhill():

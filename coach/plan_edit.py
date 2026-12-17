@@ -484,17 +484,6 @@ def suggestions(db: DB, s: Settings) -> list[dict]:
     goal = pr["goal"]
     keep = (goal.pace - 5, goal.pace * 1.02 + 5) if goal and goal.pace else (0, 0)
     vma_days = [d for d in qual if any(any(True for _ in _vma_sections(c, a.threshold_pace, keep)) for c in day_courses(d))]
-    sources = [v for v in (vma.get("allures"), vma.get("cardio"), vma.get("seuil"), vma.get("vo2max")) if v]
-    if not vma.get("test") and len(sources) > 1 and (max(sources) - min(sources)) * 3.6 >= 1.0:
-        target = next((d for d in vma_days if d["date"] <= (today + timedelta(days=14)).isoformat()), None)
-        if target:
-            v = vma["retenue"] or max(sources)
-            test = build("test_vma", {"easy": default_paces(a, vma_now)["easy"],
-                                      "vma_guess": (round(1000 / (v * 1.06)), round(1000 / (v * 0.97)))})
-            out.append({"title": f"Programmer un test VMA {fday(target['date'])} (à la place de la séance VMA)",
-                        "why": f"Les estimations de ta VMA vont de {_k(min(sources))} à {_k(max(sources))} km/h selon "
-                               "la méthode. Un test de 6 minutes tranche, et toutes les allures (plan, prédictions) se recalent dessus.",
-                        "changes": [make_change(target, [test], "Test VMA")]})
 
     future_all = [d for d in db.plan_days(today.isoformat()) if not day_is_done(d)]
     implied = implied_vma([c for d in future_all for c in day_courses(d)], a.threshold_pace, keep)

@@ -584,5 +584,5 @@ def settings(db: DB, s: Settings) -> dict:
             "sources": service.sources(db, s), "zone_methods": pf.ZONE_METHODS,
             "zones": [{"name": n, "hr_lo": lo, "hr_hi": hi, "fast": pf_, "slow": ps} for (n, lo, hi), (_, pf_, ps) in zip(a.hr_zone_bounds(), pace_b)],
             "coros": {"connected": coros.connected(s), "region": s.coros_region},
-            "tests": service.vma_tests(db), "test_kinds": prog.TEST_KINDS,
+            "tests": service.vma_tests(db),
             "counts": {"activities": len(db.activities(sports="all")), "detailed": len(db.analyses()), "nights": len(db.sleep())}}

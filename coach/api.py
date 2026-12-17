@@ -194,9 +194,8 @@ def post_athlete(name: str = Body(..., embed=True, max_length=60)):
 
 
 @app.post("/api/vma-tests")
-def post_test(c: Ctx = C, kind: str = Body(...), day: str = Body(...), distance_m: float | None = Body(None), time_s: float | None = Body(None),
-              kmh: float | None = Body(None)):
-    return actions.add_vma_test(c[1], kind, day, distance_m, time_s, kmh)
+def post_test(c: Ctx = C, day: str = Body(...), kmh: float | None = Body(None)):
+    return actions.add_vma_test(c[1], day, kmh)
 
 
 @app.delete("/api/vma-tests/{day}")

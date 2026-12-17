@@ -187,7 +187,6 @@ def progress(db: DB, s: Settings) -> dict:
     fit = [f for f in db.fitness() if f.get("vo2max") or f.get("p10")]
     last_fit = fit[-1] if fit else {}
     seuil = (1000 / a.threshold_pace) / prog.THRESHOLD_VMA_FRACTION if a.threshold_pace else None
-    test = latest_vma_test(db, today, functional=True)
 
     def coros_vma(end: date) -> float | None:
         """The VMA COROS gives (its VO2max over 3.5, the usual conversion), as of a date."""
@@ -196,18 +195,15 @@ def progress(db: DB, s: Settings) -> dict:
 
     def retained(end: date) -> tuple[float | None, str, dict]:
         """Training VMA at a date, the one every pace is computed from: the value the athlete typed in (never expires),
-        else a recent field test (6 minutes or timed effort), else the VMA COROS gives. Repetitions say little about
+        else the VMA COROS gives. Repetitions say little about
         capacity (they are rarely run flat out), so without COROS they only come after: the speeds really held in the
         best sessions, then the heart rate / speed line, then threshold pace."""
-        typed = latest_vma_test(db, end, kinds=("manuel",))
-        t = latest_vma_test(db, end, functional=True)
+        typed = latest_vma_test(db, end)
         paces = prog.estimate_vma(proofs, a.threshold_pace, end)
         cardio = prog.vma_from_hr_fits(hr_fits, a.hr_max, end)
         detail = {"paces": paces, "cardio": cardio}
         if typed:
             return typed["vma"], "saisie", detail
-        if t:
-            return t["vma"], "test", detail
         if c := coros_vma(end):
             return c, "coros", detail
         if paces:
@@ -219,7 +215,7 @@ def progress(db: DB, s: Settings) -> dict:
     v_ret, source, det = retained(today)
     paces_now, cardio_now = det["paces"], det["cardio"]
     vma = {
-        "retenue": v_ret, "source": source, "test": test, "peak": latest_vma_test(db, today, kinds=("manuel",)),
+        "retenue": v_ret, "source": source,
         "allures": paces_now["vma"] if paces_now else None,
         "preuves": paces_now["sessions"][:6] if paces_now else [],
         "cardio": cardio_now["vma"] if cardio_now else None,
@@ -268,20 +264,17 @@ def progress(db: DB, s: Settings) -> dict:
             "prediction_series": series, "projection": proj, "chance": chance}
 
 
-VMA_SOURCES = {"saisie": "la VMA que tu as saisie", "coros": "COROS", "test": "ton test", "allures": "tes meilleures séances", "cardio": "cardio", "seuil": "allure seuil"}
-TEST_VALID_DAYS = 70
+VMA_SOURCES = {"saisie": "la VMA que tu as saisie", "coros": "COROS", "allures": "tes meilleures séances", "cardio": "cardio", "seuil": "allure seuil"}
 
 
 def vma_tests(db: DB) -> list[dict]:
-    return json.loads(db.get_meta("vma_tests") or "[]")
+    """The VMA values typed in (older field tests, which the app no longer uses, are left out)."""
+    return [t for t in json.loads(db.get_meta("vma_tests") or "[]") if t["kind"] == "manuel"]
 
 
-def latest_vma_test(db: DB, end: date, functional: bool = False, kinds: tuple[str, ...] | None = None) -> dict | None:
-    """Most recent field test done before `end` and less than 10 weeks old (`functional`: 6 minutes or timed
-    effort only; a typed-in ramp-test value is kept apart). Typed-in values don't expire."""
-    kinds = ("6min", "effort") if functional else kinds
-    ok = [t for t in vma_tests(db) if (kinds is None or t["kind"] in kinds)
-          and 0 <= (end - date.fromisoformat(t["date"])).days < (10 ** 5 if t["kind"] == "manuel" else TEST_VALID_DAYS)]
+def latest_vma_test(db: DB, end: date) -> dict | None:
+    """The VMA the athlete typed in, the latest one set before `end`. It never expires."""
+    ok = [t for t in vma_tests(db) if t["kind"] == "manuel" and t["date"] <= end.isoformat()]
     return max(ok, key=lambda t: t["date"]) if ok else None
 
 

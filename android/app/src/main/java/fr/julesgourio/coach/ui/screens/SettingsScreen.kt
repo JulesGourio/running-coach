@@ -170,44 +170,31 @@ private fun Phone(p: JSONObject) {
 private fun Tests(d: JSONObject) {
     val act = actor
     var adding by remember { mutableStateOf(false) }
-    Carte("Tests de VMA", link = "Ajouter" to { adding = true }) {
+    Carte("Ma VMA", link = "Saisir" to { adding = true }) {
         val tests = d.list("tests")
-        if (tests.isEmpty()) Note("Un test de 6 minutes à fond donne des allures plus justes que l'estimation automatique.")
+        if (tests.isEmpty()) Note("Par défaut, l'app prend la VMA de COROS. Saisis la tienne pour la remplacer.")
         tests.forEachIndexed { i, t ->
             Item("${num((t.num("vma") ?: 0.0) * 3.6, 1)} km/h", "${day(t.str("date"))} · ${t.str("detail") ?: ""}", i == 0, right = {
-                Btn("Supprimer", small = true) { act.act("delete_test", args("day" to t.str("date")), "Test supprimé.") }
+                Btn("Supprimer", small = true) { act.act("delete_test", args("day" to t.str("date")), "Valeur supprimée : retour à COROS.") }
             })
         }
     }
-    if (adding) TestSheet(d) { adding = false }
+    if (adding) TestSheet { adding = false }
 }
 
 @Composable
-private fun TestSheet(d: JSONObject, close: () -> Unit) {
+private fun TestSheet(close: () -> Unit) {
     val act = actor
-    val kinds = d.obj("test_kinds")
-    var kind by remember { mutableStateOf("6min") }
-    var on by remember { mutableStateOf(today()) }
-    var dist by remember { mutableStateOf("") }
-    var time by remember { mutableStateOf("") }
     var kmh by remember { mutableStateOf("") }
     var err by remember { mutableStateOf<String?>(null) }
-    Sheet("Ajouter un test de VMA", close) {
-        Chips { kinds.keys().forEach { k -> Chip(kinds.optString(k).substringBefore(" ("), on = kind == k) { kind = k } } }
-        Note(kinds.optString(kind))
-        if (kind == "manuel") Note("Cette VMA remplace celle de COROS pour tes allures et ton plan, sans limite de durée. Supprime-la de la liste pour revenir à COROS.")
-        Note("Jour du test")
-        DayPicker((0..20).map { addDays(today(), -it) }, on) { on = it }
-        if (kind != "manuel") Field("Distance (m)", dist, number = true) { dist = it }
-        if (kind == "effort") Field("Temps", time, hint = "par exemple 5:10") { time = it }
-        if (kind == "manuel") Field("VMA (km/h)", kmh, number = true) { kmh = it }
+    Sheet("Saisir ma VMA", close) {
+        Note("Cette VMA remplace celle de COROS pour tes allures et ton plan, sans limite de durée. Supprime-la de la liste pour revenir à COROS.")
+        Field("VMA (km/h)", kmh, number = true) { kmh = it }
         err?.let { Text(it, color = Pt.down, fontSize = 13.sp) }
         Acts {
             Btn("Enregistrer", Kind.MAIN) {
                 try {
-                    val a = args("kind" to kind, "day" to on, "distance_m" to if (kind != "manuel") typed(dist, "Distance") else null,
-                        "time_s" to if (kind == "effort") secs(time, "Écris le temps comme 5:10.") else null, "kmh" to if (kind == "manuel") typed(kmh, "VMA") else null)
-                    act.act("add_test", a, onError = { err = it }) { r -> act.say("Test enregistré : ${num(r.num("vma_kmh"), 1)} km/h."); close() }
+                    act.act("add_test", args("day" to today(), "kmh" to typed(kmh, "VMA")), onError = { err = it }) { r -> act.say("VMA enregistrée : ${num(r.num("vma_kmh"), 1)} km/h."); close() }
                 } catch (x: BadInput) { err = x.message }
             }
         }

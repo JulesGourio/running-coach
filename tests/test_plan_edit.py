@@ -136,13 +136,11 @@ def test_swap_exchanges_two_days_rest_included():
     assert a["after"] == [pe.REST] and b["after"] == [vma]
 
 
-def test_typed_in_vma_is_kept_apart_from_field_tests(tmp_path, monkeypatch):
+def test_typed_in_vma_never_expires(tmp_path, monkeypatch):
     from coach import service
     monkeypatch.setenv("COACH_DATA_DIR", str(tmp_path))
     db = DB(tmp_path / "coach.db")
     today = date.today()
-    service.add_vma_test(db, today.isoformat(), "manuel", 18 / 3.6, "VAMEVAL")
-    assert service.latest_vma_test(db, today, functional=True) is None
-    assert service.latest_vma_test(db, today + timedelta(days=400), kinds=("manuel",))["detail"] == "VAMEVAL"
-    service.add_vma_test(db, today.isoformat(), "6min", 16.5 / 3.6, "test 6 min")
-    assert service.latest_vma_test(db, today, functional=True)["kind"] == "6min"
+    service.add_vma_test(db, today.isoformat(), "manuel", 18 / 3.6, "VMA saisie 18 km/h")
+    assert service.latest_vma_test(db, today + timedelta(days=400))["detail"] == "VMA saisie 18 km/h"
+    assert service.latest_vma_test(db, today - timedelta(days=1)) is None

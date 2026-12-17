@@ -86,15 +86,19 @@ private fun Progress(d: JSONObject) {
     }
     Btn(if (more) "Masquer les analyses détaillées" else "Analyses détaillées", modifier = Modifier.fillMaxWidth()) { more = !more }
     if (!more) return
-    Carte("D'où vient la VMA", if (v.str("source") == "test") "ton test" else "tes séances les plus rapides") {
-        val proofs = v.list("preuves").take(4)
-        if (proofs.isEmpty()) Lead("Pas de séance rapide récente : la valeur vient ${when (v.str("source")) { "test" -> "de ton test"; "cardio" -> "de ta fréquence cardiaque"; else -> "de ton allure au seuil" }}.")
+    val src = v.str("source")
+    Carte("D'où vient la VMA", when (src) { "coros" -> "COROS"; "saisie" -> "ta valeur saisie"; else -> "tes séances les plus rapides" }) {
+        val proofs = if (src == "allures") v.list("preuves").take(4) else emptyList()
+        when (src) {
+            "coros" -> Lead("La valeur vient de COROS (son VO₂max divisé par 3,5).")
+            "saisie" -> Lead("La valeur vient de ce que tu as saisi.")
+            else -> if (proofs.isEmpty()) Lead("Pas de séance rapide récente : la valeur vient ${if (src == "cardio") "de ta fréquence cardiaque" else "de ton allure au seuil"}.")
+        }
         proofs.forEachIndexed { i, x ->
             Item(dayw(x.str("date")), if (x.str("kind") == "reps") "${x.int("n")} répétitions de ${num(x.num("meters"))} m à ${paceKm(x.num("pace"))}" else "effort continu à ${paceKm(x.num("pace"))}", i == 0, right = {
                 Bold("${num((x.num("vma") ?: 0.0) * 3.6, 1)} km/h")
             })
         }
-        Note("Moyenne des deux meilleures séances des 16 dernières semaines. Un test de 6 minutes, saisi dans les réglages, prime sur ces séances.")
     }
     Carte("D'où vient le temps estimé") {
         val ms = d.obj("methods")
