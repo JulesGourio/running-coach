@@ -226,17 +226,17 @@ private fun Activity(d: JSONObject) {
     }
 }
 
-/** The coach's word: written by Claude after an analysis, or by the athlete. */
+/** The athlete's own note on the session. */
 @Composable
 private fun Coach(id: String, cv: JSONObject?) {
     val act = actor
     var edit by remember { mutableStateOf(false) }
     var text by remember(cv) { mutableStateOf(cv?.str("text") ?: "") }
     var score by remember(cv) { mutableStateOf(cv?.num("score")?.let { num(it, 1) } ?: "") }
-    Carte("Mot du coach", link = (if (cv?.str("text").isNullOrEmpty()) "Écrire" else "Modifier") to { edit = !edit }) {
+    Carte("Ma note", link = (if (cv?.str("text").isNullOrEmpty()) "Écrire" else "Modifier") to { edit = !edit }) {
         if (!edit) {
             val t = cv?.str("text")
-            if (t.isNullOrEmpty()) Note("Pas encore de commentaire. Claude peut l'écrire en analysant la séance, ou tu peux noter tes sensations.")
+            if (t.isNullOrEmpty()) Note("Pas encore de note. Écris tes sensations, la météo, ce qui a marché.")
             else Lead(t)
         } else {
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp), placeholder = { Text("Sensations, météo, ce qui a marché…") }, shape = RoundedCornerShape(12.dp))
@@ -245,7 +245,7 @@ private fun Coach(id: String, cv: JSONObject?) {
                 Btn("Enregistrer", Kind.MAIN) {
                     val sc = score.replace(',', '.').toDoubleOrNull()
                     if (score.isNotBlank() && (sc == null || sc < 0 || sc > 10)) { act.say("La note va de 0 à 10.", true); return@Btn }
-                    act.act("save_verdict", args("label_id" to id, "text" to text, "score" to sc), "Commentaire enregistré.") { edit = false }
+                    act.act("save_verdict", args("label_id" to id, "text" to text, "score" to sc), "Note enregistrée.") { edit = false }
                 }
                 Btn("Annuler") { edit = false }
             }
